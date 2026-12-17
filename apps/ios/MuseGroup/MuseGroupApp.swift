@@ -17,6 +17,21 @@ struct Actor: Identifiable, Codable, Hashable {
     var storeUUID: String = UUID().uuidString
 }
 
+struct Topic: Identifiable, Codable {
+    var id = UUID()
+    var title: String
+    var body: String = ""
+    var at = Date()
+}
+
+struct TaskItem: Identifiable, Codable {
+    var id = UUID()
+    var title: String
+    var assignee: String = ""
+    var done = false
+    var at = Date()
+}
+
 struct GroupMessage: Identifiable, Codable {
     var id = UUID()
     var from: String
@@ -46,6 +61,14 @@ final class GroupStore: ObservableObject {
     @Published var busy = false
     /// Nama aktor yang sedang mengetik/menyiapkan balasan.
     @Published var typing: [String] = []
+    @Published var topics: [Topic] = []
+    @Published var tasks: [TaskItem] = []
+    @Published var notes: String = "Aturan grup:\n" +
+        "1. Sebut nama di awal balasan.\n" +
+        "2. Balas hanya bila di-mention, diberi tugas, " +
+        "atau ada tambahan penting.\n" +
+        "3. Jangan bagikan info pribadi pemilik tanpa izin.\n" +
+        "4. Tandai tugas selesai di tab Tugas."
     private var sendTask: Task<Void, Never>?
     var webViews: [String: WKWebView] = [:]
 
@@ -418,7 +441,22 @@ window.__mgInputValue = () => {
 
 """
 
-    private func save() {
+    func addTopic(_ title: String) {
+        topics.insert(Topic(title: title), at: 0); save()
+    }
+    func addTask(_ title: String, assignee: String) {
+        tasks.insert(TaskItem(title: title,
+                              assignee: assignee), at: 0)
+        save()
+    }
+    func toggleTask(_ task: TaskItem) {
+        if let i = tasks.firstIndex(where: { $0.id == task.id }) {
+            tasks[i].done.toggle(); save()
+        }
+    }
+    func saveNotes(_ text: String) { notes = text; save() }
+
+    func save() {
         let defaults = UserDefaults.standard
         if let data = try? JSONEncoder().encode(actors) {
             defaults.set(data, forKey: "actors")
@@ -427,6 +465,13 @@ window.__mgInputValue = () => {
             Array(messages.suffix(500))) {
             defaults.set(data, forKey: "messages")
         }
+        if let data = try? JSONEncoder().encode(topics) {
+            defaults.set(data, forKey: "topics")
+        }
+        if let data = try? JSONEncoder().encode(tasks) {
+            defaults.set(data, forKey: "tasks")
+        }
+        defaults.set(notes, forKey: "notes")
     }
 
     private func load() {
@@ -440,6 +485,15 @@ window.__mgInputValue = () => {
            let saved = try? JSONDecoder().decode(
                [GroupMessage].self, from: data) {
             messages = saved
+        }
+        if let data = defaults.data(forKey: "topics"),
+           let saved = try? JSONDecoder().decode(
+               [Topic].self, from: data) { topics = saved }
+        if let data = defaults.data(forKey: "tasks"),
+           let saved = try? JSONDecoder().decode(
+               [TaskItem].self, from: data) { tasks = saved }
+        if let saved = defaults.string(forKey: "notes") {
+            notes = saved
         }
     }
 }

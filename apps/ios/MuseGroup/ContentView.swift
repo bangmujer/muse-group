@@ -126,7 +126,15 @@ struct ContentView: View {
                     Button("Panduan") { showingGuide = true }
                 }
             }
-            .tabItem { Label("Grup", systemImage: "person.3") }
+            .tabItem { Label("Chat", systemImage: "bubble.left.and.bubble.right") }
+
+            DiscussionView(store: store)
+                .tabItem { Label("Diskusi",
+                                 systemImage: "bubble.left") }
+
+            TasksView(store: store)
+                .tabItem { Label("Tugas",
+                                 systemImage: "checklist") }
 
             NavigationStack {
                 List {
@@ -167,8 +175,11 @@ struct ContentView: View {
                 }
             }
             .tabItem {
-                Label("Akun", systemImage: "person.crop.circle")
+                Label("Kru", systemImage: "person.3")
             }
+                NotesView(store: store)
+                    .tabItem { Label("Catatan",
+                                     systemImage: "note.text") }
             }
         }
         .sheet(item: $selectedActor) { actor in
@@ -357,6 +368,117 @@ struct TypingBubble: View {
                     phase = (phase + 1) % 3
                 }
             }
+        }
+    }
+}
+
+/// Tab Diskusi: topik terpisah dari chat utama.
+struct DiscussionView: View {
+    @ObservedObject var store: GroupStore
+    @State private var newTitle = ""
+    var body: some View {
+        NavigationStack {
+            VStack {
+                if store.topics.isEmpty {
+                    ContentUnavailableView(
+                        "Belum ada topik diskusi",
+                        systemImage: "bubble.left",
+                        description: Text(
+                            "Pisahkan bahasan panjang dari " +
+                            "chat utama: satu topik, " +
+                            "satu keputusan."))
+                } else {
+                    List(store.topics) { topic in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(topic.title).bold()
+                            Text(topic.at.formatted(
+                                date: .abbreviated,
+                                time: .shortened))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+                HStack {
+                    TextField("Topik baru…", text: $newTitle)
+                        .textFieldStyle(.roundedBorder)
+                    Button("+ Topik baru") {
+                        store.addTopic(newTitle)
+                        newTitle = ""
+                    }
+                    .disabled(newTitle.isEmpty)
+                }
+                .padding(12)
+            }
+            .navigationTitle("Discussion")
+        }
+    }
+}
+
+/// Tab Tugas: papan tugas grup.
+struct TasksView: View {
+    @ObservedObject var store: GroupStore
+    @State private var newTitle = ""
+    @State private var assignee = ""
+    var body: some View {
+        NavigationStack {
+            VStack {
+                List {
+                    ForEach(store.tasks) { task in
+                        HStack {
+                            Button {
+                                store.toggleTask(task)
+                            } label: {
+                                Image(systemName: task.done
+                                    ? "checkmark.circle.fill"
+                                    : "circle")
+                            }
+                            VStack(alignment: .leading) {
+                                Text(task.title)
+                                    .strikethrough(task.done)
+                                if !task.assignee.isEmpty {
+                                    Text("@\(task.assignee)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
+                HStack {
+                    TextField("Tugas baru…", text: $newTitle)
+                        .textFieldStyle(.roundedBorder)
+                    TextField("@siapa", text: $assignee)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 90)
+                    Button("Tambah") {
+                        store.addTask(newTitle,
+                                      assignee: assignee)
+                        newTitle = ""; assignee = ""
+                    }
+                    .disabled(newTitle.isEmpty)
+                }
+                .padding(12)
+            }
+            .navigationTitle("Tugas")
+        }
+    }
+}
+
+/// Tab Catatan: catatan bersama grup.
+struct NotesView: View {
+    @ObservedObject var store: GroupStore
+    @State private var draft = ""
+    var body: some View {
+        NavigationStack {
+            TextEditor(text: $draft)
+                .padding(8)
+                .onAppear { draft = store.notes }
+                .onChange(of: draft) { _, value in
+                    store.saveNotes(value)
+                }
+                .navigationTitle("Catatan Bersama")
         }
     }
 }
