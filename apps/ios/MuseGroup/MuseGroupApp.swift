@@ -392,7 +392,7 @@ window.__mgInputValue = () => {
   return input ? (input.value ?? input.innerText ?? '').trim() : '';
 };
 
-    """
+"""
 
     private func save() {
         let defaults = UserDefaults.standard
