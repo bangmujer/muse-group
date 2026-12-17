@@ -67,8 +67,20 @@ window.__mgEnter = () => {
 window.__mgClickSend = () => {
   const buttons = [...document.querySelectorAll(
     'button:not([disabled])')];
-  const send = buttons.find(b =>
+  let send = buttons.find(b =>
     /send|kirim/i.test(b.getAttribute('aria-label') || ''));
+  if (!send) {
+    const input = document.querySelector(
+      'textarea,[contenteditable=true]');
+    let el = input;
+    for (let i = 0; i < 5 && el && !send; i++) {
+      el = el.parentElement;
+      if (!el) break;
+      const near = [...el.querySelectorAll(
+        'button:not([disabled])')];
+      if (near.length) send = near[near.length - 1];
+    }
+  }
   if (!send) return false;
   send.click();
   return true;

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ContentView: View {
     @StateObject private var store = GroupStore()
@@ -9,7 +10,17 @@ struct ContentView: View {
     @State private var showingAddAgent = false
 
     var body: some View {
-        TabView {
+        ZStack {
+            // Jendela muse.ai tiap aktor tetap hidup di
+            // hierarki walau sheet ditutup — WKWebView yang
+            // dilepas dari layar dibekukan iOS, relay-nya mati.
+            ForEach(store.actors) { actor in
+                WebViewBox(view: store.webView(for: actor))
+                    .frame(width: 390, height: 700)
+                    .opacity(0.01)
+                    .allowsHitTesting(false)
+            }
+            TabView {
             NavigationStack {
                 VStack(spacing: 0) {
                     if !store.status.isEmpty {
@@ -21,32 +32,77 @@ struct ContentView: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 10) {
                             ForEach(store.messages) { message in
-                                VStack(alignment: .leading,
-                                       spacing: 4) {
-                                    Text(message.from).bold()
-                                    markdown(message.text)
+                                HStack(alignment: .top,
+                                       spacing: 10) {
+                                    if message.from != "Boss" {
+                                        avatar(message.from)
+                                    }
+                                    VStack(alignment: .leading,
+                                           spacing: 4) {
+                                        Text(message.from)
+                                            .font(.caption.bold())
+                                            .foregroundStyle(
+                                                .secondary)
+                                        markdown(message.text)
+                                    }
+                                    .padding(12)
+                                    .background(
+                                        message.from == "Boss"
+                                            ? AnyShapeStyle(
+                                                Color.accentColor
+                                                    .opacity(0.85))
+                                            : AnyShapeStyle(
+                                                .ultraThinMaterial),
+                                        in: RoundedRectangle(
+                                            cornerRadius: 20))
+                                    .foregroundStyle(
+                                        message.from == "Boss"
+                                            ? Color.white
+                                            : Color.primary)
+                                    if message.from == "Boss" {
+                                        Spacer(minLength: 40)
+                                    }
                                 }
-                                .padding(12)
                                 .frame(maxWidth: .infinity,
-                                       alignment: .leading)
-                                .background(.thinMaterial)
-                                .clipShape(RoundedRectangle(
-                                    cornerRadius: 16))
+                                       alignment:
+                                        message.from == "Boss"
+                                            ? .trailing
+                                            : .leading)
                             }
                         }
                         .padding(12)
                     }
-                    HStack {
+                    .scrollDismissesKeyboard(.interactively)
+                    .onTapGesture {
+                        UIApplication.shared.sendAction(
+                            #selector(
+                                UIResponder.resignFirstResponder),
+                            to: nil, from: nil, for: nil)
+                    }
+                    HStack(spacing: 10) {
                         TextField("Pesan grup… @agent, @akun, @all",
                                   text: $composer)
-                            .textFieldStyle(.roundedBorder)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 12)
+                            .background(.ultraThinMaterial,
+                                        in: Capsule())
+                            .overlay(Capsule().stroke(
+                                .white.opacity(0.18)))
                         if store.busy {
-                            Button("Batal") { store.cancelSend() }
+                            Button {
+                                store.cancelSend()
+                            } label: {
+                                Image(systemName: "stop.circle.fill")
+                                    .font(.title2)
+                            }
                         }
-                        Button("Kirim") {
+                        Button {
                             let text = composer
                             composer = ""
                             store.send(text)
+                        } label: {
+                            Image(systemName: "arrow.up.circle.fill")
+                                .font(.system(size: 34))
                         }
                         .disabled(store.busy || composer.isEmpty)
                     }
@@ -63,7 +119,9 @@ struct ContentView: View {
                 List {
                     ForEach(store.actors) { actor in
                         Button { selectedActor = actor } label: {
-                            VStack(alignment: .leading) {
+                            HStack(spacing: 12) {
+                                avatar(actor.name)
+                                VStack(alignment: .leading) {
                                 Text("@\(actor.name)").bold()
                                 Text("\(actor.role) · " +
                                     (actor.kind == "agent"
@@ -71,6 +129,7 @@ struct ContentView: View {
                                         : "akun Muse"))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                                }
                             }
                         }
                         .swipeActions {
@@ -97,6 +156,7 @@ struct ContentView: View {
             .tabItem {
                 Label("Akun", systemImage: "person.crop.circle")
             }
+            }
         }
         .sheet(item: $selectedActor) { actor in
             NavigationStack {
@@ -121,6 +181,27 @@ struct ContentView: View {
                          isAgent: true, store: store) {
                 showingAddAgent = false
             }
+        }
+    }
+
+    /// Avatar lingkaran gradasi indigo-cyan + inisial,
+    /// titik status hijau di pojok.
+    private func avatar(_ name: String) -> some View {
+        ZStack(alignment: .bottomTrailing) {
+            Circle()
+                .fill(LinearGradient(
+                    colors: [.indigo, .cyan],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing))
+                .frame(width: 38, height: 38)
+                .overlay(
+                    Text(String(name.prefix(1)).uppercased())
+                        .font(.headline.bold())
+                        .foregroundStyle(.white))
+            Circle().fill(.green)
+                .frame(width: 11, height: 11)
+                .overlay(Circle().stroke(.background,
+                                         lineWidth: 2))
         }
     }
 

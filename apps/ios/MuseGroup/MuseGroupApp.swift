@@ -119,12 +119,18 @@ final class GroupStore: ObservableObject {
         messages.append(GroupMessage(from: "Boss", text: text))
         save()
         sendTask = Task {
-            // Antar ke semua target bersamaan, bukan antre.
+            // Paralel antar akun, antre di dalam satu akun
+            // (agent 1 akun berbagi sesi, jangan tabrakan).
+            let lanes = Dictionary(grouping: targets(for: text),
+                                   by: { $0.accountId })
             await withTaskGroup(of: Void.self) { group in
-                for actor in targets(for: text) {
+                for lane in lanes.values {
                     group.addTask {
-                        await self.deliver(actor, from: "Boss",
-                                           text: text, hop: 0)
+                        for actor in lane {
+                            await self.deliver(
+                                actor, from: "Boss",
+                                text: text, hop: 0)
+                        }
                     }
                 }
             }
@@ -380,8 +386,20 @@ window.__mgEnter = () => {
 window.__mgClickSend = () => {
   const buttons = [...document.querySelectorAll(
     'button:not([disabled])')];
-  const send = buttons.find(b =>
+  let send = buttons.find(b =>
     /send|kirim/i.test(b.getAttribute('aria-label') || ''));
+  if (!send) {
+    const input = document.querySelector(
+      'textarea,[contenteditable=true]');
+    let el = input;
+    for (let i = 0; i < 5 && el && !send; i++) {
+      el = el.parentElement;
+      if (!el) break;
+      const near = [...el.querySelectorAll(
+        'button:not([disabled])')];
+      if (near.length) send = near[near.length - 1];
+    }
+  }
   if (!send) return false;
   send.click();
   return true;
