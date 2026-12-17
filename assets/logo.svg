@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1b2a6b"/>
+      <stop offset=".55" stop-color="#4338ca"/>
+      <stop offset="1" stop-color="#0891b2"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity=".95"/>
+      <stop offset="1" stop-color="#bae6fd" stop-opacity=".75"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="230" fill="url(#bg)"/>
+  <!-- Tiga balon chat kaca tumpang tindih: banyak akun/agent,
+       satu grup. Titik tengah = koordinator. -->
+  <g fill="url(#glass)">
+    <circle cx="512" cy="350" r="175" opacity=".92"/>
+    <circle cx="345" cy="610" r="175" opacity=".72"/>
+    <circle cx="679" cy="610" r="175" opacity=".82"/>
+  </g>
+  <g fill="#1e1b4b">
+    <circle cx="512" cy="350" r="34"/>
+    <circle cx="345" cy="610" r="34"/>
+    <circle cx="679" cy="610" r="34"/>
+  </g>
+  <circle cx="512" cy="545" r="52" fill="#fbbf24"/>
+  <path d="M512 455 L535 522 L602 545 L535 568 L512 635 L489 568 L422 545 L489 522 Z" fill="#fff7ed"/>
+</svg>

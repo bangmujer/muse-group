@@ -1,0 +1,91 @@
+name: Build Muse Group (DMG, EXE, IPA, APK)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  macos:
+    name: macOS DMG (Rust + Tauri)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Tes relay
+        run: node --test tests/worker.test.mjs
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+      - name: Build DMG (unsigned)
+        working-directory: apps/macos
+        run: cargo tauri build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Muse-Group-macOS-DMG
+          path: apps/macos/src-tauri/target/release/bundle/dmg/*.dmg
+
+  ios:
+    name: iOS IPA (unsigned, sideload/re-sign)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode project
+        working-directory: apps/ios
+        run: xcodegen generate
+      - name: Build iOS (tanpa signing)
+        working-directory: apps/ios
+        run: |
+          xcodebuild -project MuseGroup.xcodeproj -scheme MuseGroup \
+            -destination 'generic/platform=iOS' \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build
+      - name: Kemas IPA
+        run: |
+          APP=$(find apps/ios/build -name 'MuseGroup.app' -path '*Release-iphoneos*' | head -1)
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qr MuseGroup-unsigned.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Muse-Group-iOS-IPA
+          path: MuseGroup-unsigned.ipa
+
+  android:
+    name: Android APK (debug)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Build APK
+        working-directory: apps/android
+        run: gradle assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Muse-Group-Android-APK
+          path: apps/android/app/build/outputs/apk/debug/*.apk
+
+  windows:
+    name: Windows EXE (Rust + Tauri NSIS)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+      - name: Build EXE (unsigned)
+        working-directory: apps/windows
+        run: cargo tauri build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Muse-Group-Windows-EXE
+          path: apps/windows/src-tauri/target/release/bundle/nsis/*.exe

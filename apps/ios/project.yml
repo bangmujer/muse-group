@@ -1,0 +1,26 @@
+name: MuseGroup
+options:
+  bundleIdPrefix: com.bangmujer
+targets:
+  MuseGroup:
+    type: application
+    platform: iOS
+    sources: [MuseGroup]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bangmujer.musegroup
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_UILaunchStoryboardName: ""
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+schemes:
+  MuseGroup:
+    build:
+      targets:
+        MuseGroup: all
+    run:
+      config: Debug
+    archive:
+      config: Release

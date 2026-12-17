@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>Muse Group</title>
+<style>
+  body{font-family:"Segoe UI",system-ui,sans-serif;margin:0;
+    display:flex;height:100vh}
+  aside{width:260px;padding:16px;border-right:1px solid #8884;
+    overflow:auto}
+  main{flex:1;display:flex;flex-direction:column}
+  #feed{flex:1;overflow:auto;padding:16px}
+  .card{border:1px solid #8884;border-radius:16px;
+    padding:12px;margin-bottom:10px}
+  footer{display:flex;gap:8px;padding:12px}
+  input{flex:1;padding:10px;border-radius:12px}
+  button{padding:8px 14px;border-radius:12px;cursor:pointer}
+  .member{padding:8px 0;border-bottom:1px solid #8883}
+  pre{overflow-x:auto;background:#8882;padding:10px;
+    border-radius:12px}
+  table{border-collapse:collapse}
+  th,td{border:1px solid #8886;padding:6px}
+</style>
+</head>
+<body>
+<aside>
+  <h1>Muse Group</h1>
+  <div id="members"></div>
+  <p>
+    <button id="addAccount">+ Tambah Akun</button>
+    <button id="addAgent">+ Agent (1 akun)</button>
+  </p>
+  <button id="guide">Panduan (Guide)</button>
+  <p><small>Rust + Tauri · tiap akun login sendiri di jendelanya</small></p>
+</aside>
+<main>
+  <div id="status" style="padding:8px 16px"></div>
+  <section id="feed"></section>
+  <footer>
+    <input id="composer" placeholder="Pesan grup… @agent, @akun, @all">
+    <button id="send">Kirim</button>
+  </footer>
+</main>
+<script>
+const invoke = window.__TAURI__.core.invoke;
+const esc = s => String(s).replace(/[&<>"]/g,
+  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let actors = JSON.parse(localStorage.getItem("actors") || "null") || [
+  {id:"scout",name:"Scout",role:"Koordinator",kind:"account",
+   accountId:"scout",persona:""},
+  {id:"agent-arsitek",name:"Arsitek",role:"Desain",kind:"agent",
+   accountId:"scout",persona:"Fokus rancangan dan keputusan desain."},
+  {id:"agent-engineer",name:"Engineer",role:"Implementasi",
+   kind:"agent",accountId:"scout",
+   persona:"Fokus menulis dan memperbaiki kode."},
+  {id:"agent-qa",name:"QA",role:"Pengujian",kind:"agent",
+   accountId:"scout",persona:"Fokus menguji dan mencari bug."},
+];
+let messages = JSON.parse(localStorage.getItem("messages") || "[]");
+let busy = false;
+const $ = id => document.getElementById(id);
+const save = () => {
+  localStorage.setItem("actors", JSON.stringify(actors));
+  localStorage.setItem("messages",
+    JSON.stringify(messages.slice(-500)));
+};
+function inlineMd(s){return esc(s)
+  .replace(/\*\*([^*]+)\*\*/g,"<b>$1</b>")
+  .replace(/~~([^~]+)~~/g,"<s>$1</s>")
+  .replace(/\*([^*]+)\*/g,"<i>$1</i>")
+  .replace(/`([^`]+)`/g,"<code>$1</code>");}
+function renderMarkdown(text){
+  const lines=String(text).split("\n");let html="",i=0;
+  const cells=r=>r.trim().replace(/^\||\|$/g,"").split("|")
+    .map(c=>c.trim());
+  while(i<lines.length){
+    const tr=lines[i].trim();
+    if(tr.startsWith("```")){
+      const code=[];i++;
+      while(i<lines.length&&!lines[i].trim().startsWith("```"))
+        code.push(lines[i++]);
+      i++;html+="<pre>"+esc(code.join("\n"))+"</pre>";
+    }else if(tr.startsWith("|")&&i+1<lines.length&&
+        lines[i+1].includes("---")){
+      const rows=[cells(tr)];i+=2;
+      while(i<lines.length&&lines[i].trim().startsWith("|"))
+        rows.push(cells(lines[i++]));
+      html+="<table>"+rows.map((row,ri)=>"<tr>"+row.map(c=>
+        (ri?"<td>":"<th>")+inlineMd(c)+(ri?"</td>":"</th>"))
+        .join("")+"</tr>").join("")+"</table>";
+    }else if(/^#{1,6}\s/.test(tr)){
+      const lv=tr.match(/^#+/)[0].length;
+      html+="<h"+lv+">"+inlineMd(tr.slice(lv).trim())+"</h"+lv+">";i++;
+    }else if(tr==="---"){html+="<hr>";i++;}
+    else if(tr.startsWith("- ")){
+      html+="<div>• "+inlineMd(tr.slice(2))+"</div>";i++;
+    }else if(tr){html+="<p>"+inlineMd(lines[i])+"</p>";i++;}
+    else i++;
+  }
+  return html;
+}
+function render(){
+  $("members").innerHTML = actors.map(a =>
+    '<div class="member"><b>@'+esc(a.name)+"</b><br><small>"+
+    esc(a.role)+" · "+(a.kind==="agent"?"agent 1 akun":"akun Muse")+
+    '</small><br><button data-open="'+a.id+'">Buka jendela</button></div>'
+  ).join("");
+  document.querySelectorAll("[data-open]").forEach(btn =>
+    btn.onclick = () => {
+      const a = actors.find(x => x.id === btn.dataset.open);
+      invoke("open_actor", {actorId:a.id, accountId:a.accountId,
+        title:a.name});
+    });
+  $("feed").innerHTML = messages.map(m =>
+    '<div class="card"><b>'+esc(m.from)+"</b>"+
+    renderMarkdown(m.text)+"</div>").join("");
+  $("feed").scrollTop = $("feed").scrollHeight;
+}
+function targets(text){
+  const lower=" "+text.toLowerCase()+" ";
+  if(/@(all|semua)\b/.test(lower)){
+    const withAgents=new Set(actors.filter(a=>a.kind==="agent")
+      .map(a=>a.accountId));
+    return actors.filter(a=>a.kind==="agent"||
+      !withAgents.has(a.accountId));
+  }
+  const hit=actors.filter(a=>lower.includes("@"+a.name.toLowerCase()));
+  return hit.length?hit:targets("@all");
+}
+const emptyConfirmation=t=>{
+  const ok=new Set(["siap","oke","ok","hadir","aman","masuk",
+    "diterima","baik","beres","noted","mantap","iya","ya"]);
+  const words=t.toLowerCase().replace(/@[^\s]+/g," ")
+    .split(/[^a-z]+/).filter(Boolean);
+  return words.length>=1&&words.length<=4&&
+    words.every(w=>ok.has(w));
+};
+async function deliver(actor,from,text,hop){
+  $("status").textContent="Mengantar ke "+actor.name+"…";
+  const persona=actor.kind==="agent"
+    ? 'Kamu adalah agent "'+actor.name+'" ('+actor.role+
+      ") di dalam satu akun Muse yang sama dengan agent lain. "+
+      (actor.persona?"Persona/tugasmu: "+actor.persona+" ":"")+
+      "Jawab HANYA sebagai "+actor.name+".\n" : "";
+  const reply=await invoke("relay_send",{
+    actorId:actor.id,accountId:actor.accountId,title:actor.name,
+    text:persona+"[Muse Group — dari "+from+"] "+text+
+      "\nBalas di grup; sebut @nama bila perlu membangunkan anggota lain."});
+  if(!reply)return;
+  messages.push({from:actor.name,text:reply});save();render();
+  if(hop>=6||emptyConfirmation(reply))return;
+  for(const target of actors.filter(a=>a.id!==actor.id&&
+      reply.toLowerCase().includes("@"+a.name.toLowerCase()))){
+    await new Promise(r=>setTimeout(r,1500));
+    await deliver(target,actor.name,reply,hop+1);
+  }
+}
+$("send").onclick=async()=>{
+  const text=$("composer").value.trim();
+  if(!text||busy)return;
+  $("composer").value="";busy=true;
+  messages.push({from:"Boss",text});save();render();
+  for(const actor of targets(text))
+    await deliver(actor,"Boss",text,0);
+  $("status").textContent="Selesai.";busy=false;
+};
+$("addAccount").onclick=()=>{
+  const name=prompt("Nama Muse:");if(!name)return;
+  const role=prompt("Perannya:","Anggota")||"Anggota";
+  const id=name.toLowerCase().replace(/[^a-z0-9]+/g,"-")+
+    "-"+Date.now().toString(36);
+  actors.push({id,name,role,kind:"account",accountId:id,persona:""});
+  save();render();
+};
+$("addAgent").onclick=()=>{
+  const name=prompt("Nama agent (@mention):");if(!name)return;
+  const role=prompt("Peran agent:","Anggota tim")||"Anggota tim";
+  const persona=prompt("Persona/tugas:","")||"";
+  const account=actors.find(a=>a.kind==="account");
+  actors.push({id:"agent-"+name.toLowerCase()
+    .replace(/[^a-z0-9]+/g,"-")+"-"+Date.now().toString(36),
+    name,role,kind:"agent",accountId:account.id,persona});
+  save();render();
+};
+$("guide").onclick=()=>alert(
+  "Panduan Muse Group (Windows Rust)\n\n"+
+  "1. + Tambah Akun: pemilik login sendiri di jendelanya.\n"+
+  "2. + Agent (1 akun): banyak agent berbagi login akunnya.\n"+
+  "3. @nama/@all di chat grup; router anti-loop meneruskan "+
+  "@mention antar-anggota.\n"+
+  "4. Semua sesi tersimpan di komputer ini.");
+render();
+</script>
+</body>
+</html>

@@ -1,0 +1,231 @@
+import SwiftUI
+
+struct ContentView: View {
+    @StateObject private var store = GroupStore()
+    @State private var composer = ""
+    @State private var selectedActor: Actor?
+    @State private var showingGuide = false
+    @State private var showingAddAccount = false
+    @State private var showingAddAgent = false
+
+    var body: some View {
+        TabView {
+            NavigationStack {
+                VStack(spacing: 0) {
+                    if !store.status.isEmpty {
+                        Text(store.status)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(6)
+                    }
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 10) {
+                            ForEach(store.messages) { message in
+                                VStack(alignment: .leading,
+                                       spacing: 4) {
+                                    Text(message.from).bold()
+                                    markdown(message.text)
+                                }
+                                .padding(12)
+                                .frame(maxWidth: .infinity,
+                                       alignment: .leading)
+                                .background(.thinMaterial)
+                                .clipShape(RoundedRectangle(
+                                    cornerRadius: 16))
+                            }
+                        }
+                        .padding(12)
+                    }
+                    HStack {
+                        TextField("Pesan grup… @agent, @akun, @all",
+                                  text: $composer)
+                            .textFieldStyle(.roundedBorder)
+                        Button("Kirim") {
+                            let text = composer
+                            composer = ""
+                            Task { await store.send(text) }
+                        }
+                        .disabled(store.busy)
+                    }
+                    .padding(12)
+                }
+                .navigationTitle("Muse Group")
+                .toolbar {
+                    Button("Panduan") { showingGuide = true }
+                }
+            }
+            .tabItem { Label("Grup", systemImage: "person.3") }
+
+            NavigationStack {
+                List {
+                    ForEach(store.actors) { actor in
+                        Button { selectedActor = actor } label: {
+                            VStack(alignment: .leading) {
+                                Text("@\(actor.name)").bold()
+                                Text("\(actor.role) · " +
+                                    (actor.kind == "agent"
+                                        ? "agent 1 akun"
+                                        : "akun Muse"))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .swipeActions {
+                            Button("Hapus", role: .destructive) {
+                                store.remove(actor)
+                            }
+                        }
+                    }
+                }
+                .navigationTitle("Akun & Agent")
+                .toolbar {
+                    Menu {
+                        Button("+ Tambah Akun") {
+                            showingAddAccount = true
+                        }
+                        Button("+ Tambah Agent (1 akun)") {
+                            showingAddAgent = true
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                }
+            }
+            .tabItem {
+                Label("Akun", systemImage: "person.crop.circle")
+            }
+        }
+        .sheet(item: $selectedActor) { actor in
+            NavigationStack {
+                WebViewBox(view: store.webView(for: actor))
+                    .navigationTitle(actor.name)
+                    .toolbar {
+                        Button("Tutup") { selectedActor = nil }
+                    }
+            }
+        }
+        .sheet(isPresented: $showingGuide) {
+            GuideView { showingGuide = false }
+        }
+        .sheet(isPresented: $showingAddAccount) {
+            AddActorView(title: "Tambah Akun Muse",
+                         isAgent: false, store: store) {
+                showingAddAccount = false
+            }
+        }
+        .sheet(isPresented: $showingAddAgent) {
+            AddActorView(title: "Tambah Agent (1 akun)",
+                         isAgent: true, store: store) {
+                showingAddAgent = false
+            }
+        }
+    }
+
+    /// Markdown dasar: blok kode, judul, tebal/miring via
+    /// AttributedString, tabel ditampilkan monospace bergaris.
+    @ViewBuilder
+    private func markdown(_ text: String) -> some View {
+        if text.contains("```") {
+            Text(text)
+                .font(.system(.caption, design: .monospaced))
+                .textSelection(.enabled)
+        } else if let attributed = try? AttributedString(
+            markdown: text,
+            options: .init(
+                interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+            Text(attributed).textSelection(.enabled)
+        } else {
+            Text(text).textSelection(.enabled)
+        }
+    }
+}
+
+struct AddActorView: View {
+    let title: String
+    let isAgent: Bool
+    @ObservedObject var store: GroupStore
+    let onClose: () -> Void
+    @State private var name = ""
+    @State private var role = ""
+    @State private var persona = ""
+    @State private var accountId = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Nama (untuk @mention)", text: $name)
+                TextField("Peran", text: $role)
+                if isAgent {
+                    TextField("Persona/tugas", text: $persona)
+                    Picker("Di akun", selection: $accountId) {
+                        ForEach(store.actors.filter {
+                            $0.kind == "account"
+                        }) { account in
+                            Text(account.name).tag(account.id)
+                        }
+                    }
+                }
+                Text(isAgent
+                    ? "Agent berbagi login akunnya, chatnya sendiri."
+                    : "Pemilik akun login sendiri di jendelanya. " +
+                      "Aplikasi tidak melihat password.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .navigationTitle(title)
+            .toolbar {
+                Button("Batal") { onClose() }
+                Button("Tambah") {
+                    if isAgent {
+                        store.addAgent(
+                            name: name,
+                            role: role.isEmpty ? "Anggota tim" : role,
+                            persona: persona,
+                            accountId: accountId.isEmpty
+                                ? (store.actors.first {
+                                    $0.kind == "account" }?.id ?? "")
+                                : accountId)
+                    } else {
+                        store.addAccount(
+                            name: name,
+                            role: role.isEmpty ? "Anggota" : role)
+                    }
+                    onClose()
+                }
+                .disabled(name.isEmpty)
+            }
+        }
+    }
+}
+
+struct GuideView: View {
+    let onClose: () -> Void
+    private let sections: [(String, String)] = [
+        ("Konsep", "Muse Group menghubungkan banyak akun Muse " +
+            "asli dalam satu grup. Tiap akun login sendiri di " +
+            "slotnya; aplikasi tidak pernah melihat password."),
+        ("1. Tambah akun", "Tab Akun → + → Tambah Akun. Pemilik " +
+            "login di jendela akunnya dan membuka side chat " +
+            "khusus grup."),
+        ("2. Satu akun banyak agent", "+ Tambah Agent (1 akun): " +
+            "nama, peran, persona. Contoh @Arsitek, @Engineer, @QA."),
+        ("3. Chat grup", "@nama membangunkan satu akun/agent, " +
+            "@all semua. Balasan yang men-@ anggota lain " +
+            "diteruskan router anti-loop."),
+        ("4. Keamanan", "Semua sesi akun tersimpan di perangkat " +
+            "ini — perlakukan seperti perangkat bersama yang " +
+            "dipercaya."),
+    ]
+    var body: some View {
+        NavigationStack {
+            List(sections, id: \.0) { title, body in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(title).bold()
+                    Text(body).font(.subheadline)
+                }
+                .padding(.vertical, 4)
+            }
+            .navigationTitle("Panduan Muse Group")
+            .toolbar { Button("Tutup") { onClose() } }
+        }
+    }
+}
