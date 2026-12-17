@@ -16,6 +16,10 @@ struct Actor: Identifiable, Codable, Hashable {
     var accountId: String
     var persona: String = ""
     var storeUUID: String = UUID().uuidString
+    /// URL terakhir jendela aktor (side chat parkir grup),
+    /// supaya relaunch tidak balik ke muse.ai root dan
+    /// relay tidak nyasar ke chat utama.
+    var lastURL: String? = nil
 }
 
 struct Topic: Identifiable, Codable {
@@ -78,6 +82,10 @@ final class GroupStore: ObservableObject {
 
     init() {
         load()
+        // Bekukan storeUUID bawaan sejak launch pertama:
+        // tanpa ini, login sebelum aksi save pertama bisa
+        // hilang karena UUID sesi berganti tiap relaunch.
+        save()
         // Muat semua jendela aktor di latar supaya halaman
         // muse.ai-nya siap sebelum pesan pertama dikirim.
         for actor in actors { _ = webView(for: actor) }
@@ -137,6 +145,21 @@ final class GroupStore: ObservableObject {
                 }
             }
             if now != online { online = now }
+            // Simpan posisi parkir tiap aktor (bukan halaman
+            // login) agar relaunch membuka side chat yang sama.
+            var moved = false
+            for actor in actors {
+                guard let url = webViews[actor.id]?.url,
+                      url.host == "muse.ai",
+                      !url.path.lowercased().contains("login"),
+                      let i = actors.firstIndex(
+                        where: { $0.id == actor.id }),
+                      actors[i].lastURL != url.absoluteString
+                else { continue }
+                actors[i].lastURL = url.absoluteString
+                moved = true
+            }
+            if moved { save() }
             try? await Task.sleep(nanoseconds: 5_000_000_000)
         }
     }
@@ -152,7 +175,10 @@ final class GroupStore: ObservableObject {
                 WKWebsiteDataStore(forIdentifier: uuid)
         }
         let view = WKWebView(frame: .zero, configuration: config)
-        view.load(URLRequest(url: URL(string: "https://muse.ai/")!))
+        let start = URL(string: actor.lastURL ?? "")
+            .flatMap { $0.host == "muse.ai" ? $0 : nil }
+            ?? URL(string: "https://muse.ai/")!
+        view.load(URLRequest(url: start))
         webViews[actor.id] = view
         return view
     }
