@@ -44,6 +44,8 @@ final class GroupStore: ObservableObject {
     @Published var messages: [GroupMessage] = []
     @Published var status = ""
     @Published var busy = false
+    /// Nama aktor yang sedang mengetik/menyiapkan balasan.
+    @Published var typing: [String] = []
     private var sendTask: Task<Void, Never>?
     var webViews: [String: WKWebView] = [:]
 
@@ -144,6 +146,10 @@ final class GroupStore: ObservableObject {
     private func deliver(_ actor: Actor, from: String,
                          text: String, hop: Int) async {
         status = "Mengantar ke \(actor.name)…"
+        if !typing.contains(actor.name) {
+            typing.append(actor.name)
+        }
+        defer { typing.removeAll { $0 == actor.name } }
         let persona = actor.kind == "agent"
             ? "Kamu adalah agent \"\(actor.name)\" (\(actor.role)) " +
               "di dalam satu akun Muse yang sama dengan agent lain. " +

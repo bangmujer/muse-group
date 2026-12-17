@@ -71,7 +71,20 @@ struct ContentView: View {
                             }
                         }
                         .padding(12)
+                        if !store.typing.isEmpty {
+                            HStack(spacing: 10) {
+                                avatar(store.typing[0])
+                                TypingBubble(
+                                    names: store.typing)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 8)
+                            .transition(.opacity)
+                        }
                     }
+                    .animation(.easeInOut(duration: 0.25),
+                               value: store.typing)
                     .scrollDismissesKeyboard(.interactively)
                     .onTapGesture {
                         UIApplication.shared.sendAction(
@@ -310,6 +323,40 @@ struct GuideView: View {
             }
             .navigationTitle("Panduan Muse Group")
             .toolbar { Button("Tutup") { onClose() } }
+        }
+    }
+}
+
+/// Gelembung "sedang mengetik" dengan titik beranimasi.
+struct TypingBubble: View {
+    let names: [String]
+    @State private var phase = 0
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(names.joined(separator: ", ") +
+                 " sedang mengetik")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 3) {
+                ForEach(0..<3, id: \.self) { i in
+                    Circle()
+                        .fill(.secondary)
+                        .frame(width: 6, height: 6)
+                        .opacity(phase == i ? 1 : 0.3)
+                        .scaleEffect(phase == i ? 1.25 : 1)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: Capsule())
+        .onAppear {
+            Timer.scheduledTimer(withTimeInterval: 0.35,
+                                 repeats: true) { _ in
+                withAnimation(.easeInOut(duration: 0.3)) {
+                    phase = (phase + 1) % 3
+                }
+            }
         }
     }
 }
