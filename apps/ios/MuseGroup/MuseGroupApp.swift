@@ -69,6 +69,7 @@ final class GroupStore: ObservableObject {
     /// Nama aktor yang jendelanya aktif (login + kolom ketik
     /// siap) — titik hijau; abu-abu bila belum.
     @Published var online: Set<String> = []
+    var lastError: [String: String] = [:]
     @Published var topics: [Topic] = []
     @Published var tasks: [TaskItem] = []
     @Published var notes: String = "Aturan grup:\n" +
@@ -277,9 +278,12 @@ final class GroupStore: ObservableObject {
             if !Task.isCancelled {
                 messages.append(GroupMessage(
                     from: actor.name,
-                    text: "⚠️ Tidak ada balasan. Buka tab Akun → " +
-                        "@\(actor.name), pastikan sudah login dan " +
-                        "chat grupnya terbuka, lalu kirim lagi."))
+                    text: "⚠️ Tidak ada balasan (" +
+                        (lastError[actor.name] ??
+                         "balasan tidak terpanen") +
+                        "). Buka tab Kru → @\(actor.name), " +
+                        "pastikan login dan chat grup terbuka, " +
+                        "lalu kirim lagi."))
                 save()
             }
             return
@@ -331,7 +335,7 @@ final class GroupStore: ObservableObject {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
         guard ready else {
-            status = "Kolom ketik \(actor.name) belum siap — " +
+            lastError[actor.name] = "kolom ketik belum siap"; status = "Kolom ketik \(actor.name) belum siap — " +
                 "buka jendelanya di tab Akun, login, dan buka " +
                 "chat relay khusus."
             return nil
@@ -346,7 +350,7 @@ final class GroupStore: ObservableObject {
         let probe = String(text.prefix(40))
         guard let filledText = filled as? String,
               filledText.contains(probe) else {
-            status = "Isi kolom \(actor.name) tidak terverifikasi."
+            lastError[actor.name] = "isi kolom tidak terverifikasi"; status = "Isi kolom \(actor.name) tidak terverifikasi."
             return nil
         }
         // Enter dulu, verifikasi terkirim; tombol cadangan.
@@ -359,7 +363,7 @@ final class GroupStore: ObservableObject {
             sent = await verifySent(view, probe: probe)
         }
         guard sent else {
-            status = "Pesan ke \(actor.name) tidak terverifikasi " +
+            lastError[actor.name] = "kirim tidak terverifikasi"; status = "Pesan ke \(actor.name) tidak terverifikasi " +
                 "terkirim."
             return nil
         }
@@ -426,7 +430,13 @@ final class GroupStore: ObservableObject {
         let probe = String(sentText.prefix(40))
         guard let sentIdx = fresh.firstIndex(where: {
             $0.contains(probe) || probe.contains($0)
-        }) else { return nil }
+        }) else {
+            // Cadangan: baris baru terakhir yang bukan
+            // potongan pesan terkirim.
+            return fresh.last(where: {
+                $0.count > 1 && !$0.contains(probe)
+            })
+        }
         let candidates = fresh[(sentIdx + 1)...].filter {
             $0.count > 1 && !$0.contains(probe)
         }
@@ -586,10 +596,38 @@ window.__mgInputValue = () => {
     }
 }
 
+/// Wadah webview: WKWebView yang sama dipakai di tumpukan
+/// tersembunyi dan sheet aktor. Wadah yang sedang tampil
+/// selalu menarik webview kembali jadi anaknya, supaya
+/// sesudah sheet ditutup webview tidak yatim/dibekukan iOS.
 struct WebViewBox: UIViewRepresentable {
     let view: WKWebView
-    func makeUIView(context: Context) -> WKWebView { view }
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    func makeUIView(context: Context) -> UIView {
+        let container = UIView()
+        attach(to: container)
+        return container
+    }
+    func updateUIView(_ container: UIView, context: Context) {
+        if view.superview !== container,
+           container.window != nil {
+            attach(to: container)
+        }
+    }
+    private func attach(to container: UIView) {
+        view.removeFromSuperview()
+        view.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(view)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(
+                equalTo: container.leadingAnchor),
+            view.trailingAnchor.constraint(
+                equalTo: container.trailingAnchor),
+            view.topAnchor.constraint(
+                equalTo: container.topAnchor),
+            view.bottomAnchor.constraint(
+                equalTo: container.bottomAnchor),
+        ])
+    }
 }
 
 @main
