@@ -6,6 +6,10 @@ targets:
     type: application
     platform: iOS
     sources: [MuseGroup]
+    info:
+      path: MuseGroup/Info.plist
+      properties:
+        UIBackgroundModes: [audio]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bangmujer.musegroup

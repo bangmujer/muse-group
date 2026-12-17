@@ -222,7 +222,7 @@ struct ContentView: View {
                     Text(String(name.prefix(1)).uppercased())
                         .font(.headline.bold())
                         .foregroundStyle(.white))
-            Circle().fill(.green)
+            Circle().fill(store.online.contains(name) ? Color.green : Color.gray)
                 .frame(width: 11, height: 11)
                 .overlay(Circle().stroke(.background,
                                          lineWidth: 2))

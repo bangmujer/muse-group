@@ -1,5 +1,6 @@
 import SwiftUI
 import WebKit
+import AVFoundation
 
 // Muse Group iOS: banyak akun Muse asli dalam satu grup.
 // Tiap akun = WKWebView muse.ai dengan WKWebsiteDataStore
@@ -61,6 +62,9 @@ final class GroupStore: ObservableObject {
     @Published var busy = false
     /// Nama aktor yang sedang mengetik/menyiapkan balasan.
     @Published var typing: [String] = []
+    /// Nama aktor yang jendelanya aktif (login + kolom ketik
+    /// siap) — titik hijau; abu-abu bila belum.
+    @Published var online: Set<String> = []
     @Published var topics: [Topic] = []
     @Published var tasks: [TaskItem] = []
     @Published var notes: String = "Aturan grup:\n" +
@@ -77,6 +81,64 @@ final class GroupStore: ObservableObject {
         // Muat semua jendela aktor di latar supaya halaman
         // muse.ai-nya siap sebelum pesan pertama dikirim.
         for actor in actors { _ = webView(for: actor) }
+        startSilentAudio()
+        Task { await watchOnline() }
+    }
+
+    /// Audio senyap berulang supaya iOS membiarkan aplikasi
+    /// (dan webview relay-nya) tetap berjalan di latar
+    /// belakang. Butuh UIBackgroundModes audio.
+    private var silentPlayer: AVAudioPlayer?
+    private func startSilentAudio() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback,
+                                    options: [.mixWithOthers])
+            try session.setActive(true)
+            // WAV 1 detik sunyi, dibuat di memori.
+            var wav = Data()
+            let sampleRate: UInt32 = 8000
+            let dataSize: UInt32 = sampleRate * 2
+            func chunk(_ s: String) { wav.append(s.data(using: .ascii)!) }
+            func u32(_ v: UInt32) { var x = v.littleEndian
+                wav.append(Data(bytes: &x, count: 4)) }
+            func u16(_ v: UInt16) { var x = v.littleEndian
+                wav.append(Data(bytes: &x, count: 2)) }
+            chunk("RIFF"); u32(36 + dataSize); chunk("WAVE")
+            chunk("fmt "); u32(16); u16(1); u16(1)
+            u32(sampleRate); u32(sampleRate * 2); u16(2); u16(16)
+            chunk("data"); u32(dataSize)
+            wav.append(Data(count: Int(dataSize)))
+            silentPlayer = try AVAudioPlayer(data: wav)
+            silentPlayer?.numberOfLoops = -1
+            silentPlayer?.volume = 0
+            silentPlayer?.play()
+        } catch {
+            status = "Audio latar gagal: \(error.localizedDescription)"
+        }
+    }
+
+    /// Cek berkala tiap jendela aktor: online bila halaman
+    /// muse.ai termuat, sudah login (ada kolom ketik),
+    /// dan bukan halaman login.
+    private func watchOnline() async {
+        while !Task.isCancelled {
+            var now: Set<String> = []
+            for actor in actors {
+                let view = webView(for: actor)
+                let probe = try? await view.evaluateJavaScript("""
+                    !!document.querySelector(
+                      'textarea,[contenteditable=true]') &&
+                    !/login|sign in|masuk/i.test(
+                      document.title)
+                    """)
+                if (probe as? Bool) == true {
+                    now.insert(actor.name)
+                }
+            }
+            if now != online { online = now }
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+        }
     }
 
     func webView(for actor: Actor) -> WKWebView {
