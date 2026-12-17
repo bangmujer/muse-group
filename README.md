@@ -98,3 +98,13 @@ di ukuran kecil, tanpa huruf, dan tidak meniru logo Meta/Muse.
 Sumber vektor di `assets/logo.svg`; ikon tiap platform
 (AppIcon iOS, mipmap Android, icon.png macOS, icon.ico Windows)
 dibuat dari logo yang sama.
+
+## Atribusi relay
+
+Mekanisme relay (chat relay khusus per aktor, snapshot baris
+sebelum kirim, isi + Enter terverifikasi, panen beda himpunan,
+router anti-loop) diadaptasi dari resep Muse-Productive oleh
+pianpilova-web: https://github.com/pianpilova-web/Muse-Productive
+Implementasi Muse Group ditulis ulang untuk iOS SwiftUI,
+macOS/Windows Rust+Tauri, dan Android Kotlin. Inti relay
+bersama ada di `assets/relay.js`.

@@ -44,9 +44,15 @@ final class GroupStore: ObservableObject {
     @Published var messages: [GroupMessage] = []
     @Published var status = ""
     @Published var busy = false
+    private var sendTask: Task<Void, Never>?
     var webViews: [String: WKWebView] = [:]
 
-    init() { load() }
+    init() {
+        load()
+        // Muat semua jendela aktor di latar supaya halaman
+        // muse.ai-nya siap sebelum pesan pertama dikirim.
+        for actor in actors { _ = webView(for: actor) }
+    }
 
     func webView(for actor: Actor) -> WKWebView {
         if let existing = webViews[actor.id] { return existing }
@@ -107,17 +113,27 @@ final class GroupStore: ObservableObject {
         return hit.isEmpty ? targets(for: "@all") : hit
     }
 
-    func send(_ text: String) async {
+    func send(_ text: String) {
         guard !busy, !text.isEmpty else { return }
         busy = true
         messages.append(GroupMessage(from: "Boss", text: text))
         save()
-        for actor in targets(for: text) {
-            await deliver(actor, from: "Boss", text: text, hop: 0)
+        sendTask = Task {
+            // Antar ke semua target bersamaan, bukan antre.
+            await withTaskGroup(of: Void.self) { group in
+                for actor in targets(for: text) {
+                    group.addTask {
+                        await self.deliver(actor, from: "Boss",
+                                           text: text, hop: 0)
+                    }
+                }
+            }
+            status = Task.isCancelled ? "Dibatalkan." : "Selesai."
+            busy = false
         }
-        status = "Selesai."
-        busy = false
     }
+
+    func cancelSend() { sendTask?.cancel() }
 
     private func deliver(_ actor: Actor, from: String,
                          text: String, hop: Int) async {
@@ -134,7 +150,17 @@ final class GroupStore: ObservableObject {
             "Balas di grup; sebut @nama bila perlu membangunkan " +
             "anggota lain."
         guard let reply = await relaySend(actor, relay),
-              !reply.isEmpty else { return }
+              !reply.isEmpty else {
+            if !Task.isCancelled {
+                messages.append(GroupMessage(
+                    from: actor.name,
+                    text: "⚠️ Tidak ada balasan. Buka tab Akun → " +
+                        "@\(actor.name), pastikan sudah login dan " +
+                        "chat grupnya terbuka, lalu kirim lagi."))
+                save()
+            }
+            return
+        }
         messages.append(GroupMessage(from: actor.name, text: reply))
         save()
         // Router anti-loop: teruskan @mention, maks 6 lompatan,
@@ -162,57 +188,211 @@ final class GroupStore: ObservableObject {
             words.allSatisfy { ok.contains($0) }
     }
 
-    /// Antar pesan ke chat muse.ai aktor ini, panen balasan baru.
+    /// Antar pesan: snapshot baris sebelum kirim, isi +
+    /// Enter terverifikasi, panen beda himpunan baris baru
+    /// sesudah pesan terkirim. Mekanisme diadaptasi dari
+    /// resep Muse-Productive (pianpilova-web).
     private func relaySend(_ actor: Actor,
                            _ text: String) async -> String? {
         let view = webView(for: actor)
-        let before = await harvest(view)
+        // Suntik inti relay + tunggu kolom ketik siap.
+        let relayJS = Self.relayScript
+        var ready = false
+        for _ in 0..<20 {
+            if Task.isCancelled { return nil }
+            _ = try? await view.evaluateJavaScript(relayJS)
+            let probe = try? await view.evaluateJavaScript(
+                "!!document.querySelector(" +
+                "'textarea,[contenteditable=true]')")
+            if (probe as? Bool) == true { ready = true; break }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        guard ready else {
+            status = "Kolom ketik \(actor.name) belum siap — " +
+                "buka jendelanya di tab Akun, login, dan buka " +
+                "chat relay khusus."
+            return nil
+        }
+        let beforeRows = await rows(view)
         let json = (try? JSONSerialization.data(
             withJSONObject: [text]))
-            .flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\"]"
-        _ = try? await view.evaluateJavaScript("""
-            (() => {
-              const input = document.querySelector(
-                'textarea,[contenteditable=true]');
-              if (!input) return false;
-              input.focus();
-              document.execCommand('selectAll', false, null);
-              document.execCommand('insertText', false, \(json)[0]);
-              const buttons = [...document.querySelectorAll('button')];
-              const send = buttons.find(b =>
-                /send|kirim/i.test(b.getAttribute('aria-label') || ''))
-                || buttons[buttons.length - 1];
-              if (send) send.click();
-              return true;
-            })()
-            """)
-        var last = before
+            .flatMap { String(data: $0, encoding: .utf8) }
+            ?? "[\"\"]"
+        let filled = try? await view.evaluateJavaScript(
+            "window.__mgFill(\(json)[0])")
+        let probe = String(text.prefix(40))
+        guard let filledText = filled as? String,
+              filledText.contains(probe) else {
+            status = "Isi kolom \(actor.name) tidak terverifikasi."
+            return nil
+        }
+        // Enter dulu, verifikasi terkirim; tombol cadangan.
+        _ = try? await view.evaluateJavaScript(
+            "window.__mgEnter()")
+        var sent = await verifySent(view, probe: probe)
+        if !sent {
+            _ = try? await view.evaluateJavaScript(
+                "window.__mgClickSend()")
+            sent = await verifySent(view, probe: probe)
+        }
+        guard sent else {
+            status = "Pesan ke \(actor.name) tidak terverifikasi " +
+                "terkirim."
+            return nil
+        }
+        status = "Menunggu balasan \(actor.name)…"
+        var lastCandidate = ""
         var stable = 0
-        for _ in 0..<60 {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
-            let now = await harvest(view)
-            if !now.isEmpty && now != before {
-                if now == last {
+        for _ in 0..<90 {
+            if Task.isCancelled { return nil }
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            let nowRows = await rows(view)
+            let candidate = newReply(before: beforeRows,
+                                     after: nowRows,
+                                     sentText: text)
+            if let candidate, !candidate.isEmpty {
+                if candidate == lastCandidate {
                     stable += 1
-                    if stable >= 2 { return now }
-                } else { stable = 0; last = now }
+                    if stable >= 1 { return candidate }
+                } else {
+                    stable = 0
+                    lastCandidate = candidate
+                }
             }
         }
-        return last != before ? last : nil
+        return lastCandidate.isEmpty ? nil : lastCandidate
     }
 
-    private func harvest(_ view: WKWebView) async -> String {
-        let result = try? await view.evaluateJavaScript("""
-            (() => {
-              const nodes = document.querySelectorAll(
-                '[data-message-author-role="assistant"],' +
-                '.assistant-message, article');
-              const last = nodes[nodes.length - 1];
-              return last ? last.innerText.trim() : '';
-            })()
-            """)
-        return (result as? String) ?? ""
+    private func verifySent(_ view: WKWebView,
+                            probe: String) async -> Bool {
+        for _ in 0..<10 {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            let value = try? await view.evaluateJavaScript(
+                "window.__mgInputValue()")
+            if let value = value as? String,
+               !value.contains(probe) {
+                return true
+            }
+        }
+        return false
     }
+
+    private func rows(_ view: WKWebView) async -> [String] {
+        let result = try? await view.evaluateJavaScript(
+            "JSON.stringify(window.__mgRows())")
+        guard let json = result as? String,
+              let data = json.data(using: .utf8),
+              let rows = try? JSONDecoder().decode(
+                  [String].self, from: data) else { return [] }
+        return rows
+    }
+
+    /// Baris baru sesudah pesan terkirim, beda himpunan
+    /// multiset terhadap snapshot sebelum kirim.
+    private func newReply(before: [String], after: [String],
+                          sentText: String) -> String? {
+        var pool = before
+        var fresh: [String] = []
+        for row in after {
+            if let idx = pool.firstIndex(of: row) {
+                pool.remove(at: idx)
+            } else {
+                fresh.append(row)
+            }
+        }
+        let probe = String(sentText.prefix(40))
+        guard let sentIdx = fresh.firstIndex(where: {
+            $0.contains(probe) || probe.contains($0)
+        }) else { return nil }
+        let candidates = fresh[(sentIdx + 1)...].filter {
+            $0.count > 1 && !$0.contains(probe)
+        }
+        return candidates.last
+    }
+
+    private static let relayScript = """
+    // Inti relay Muse Group — mekanisme diadaptasi dari resep
+// Muse-Productive (pianpilova-web): snapshot baris sebelum
+// kirim, isi terverifikasi, Enter terverifikasi, panen beda
+// himpunan. Ditulis ulang untuk Muse Group, dipakai semua
+// platform (iOS/Android/macOS/Windows).
+window.__mgRows = () => {
+  const input = document.querySelector(
+    'textarea,[contenteditable=true]');
+  let root = document.body;
+  if (input) {
+    let el = input;
+    for (let i = 0; i < 8 && el.parentElement; i++) {
+      el = el.parentElement;
+      const sib = [...el.children].find(c =>
+        !c.contains(input) &&
+        c.scrollHeight > c.clientHeight + 40 &&
+        (c.innerText || '').trim().length > 0);
+      if (sib) { root = sib; break; }
+    }
+  }
+  const nodes = root.querySelectorAll(
+    'article,[data-message-author-role],' +
+    '[class*="message"],[class*="bubble"]');
+  let texts = [...nodes]
+    .map(n => (n.innerText || '').trim())
+    .filter(s => s.length > 0);
+  // Buang wadah gabungan yang memuat teks node lain seluruhnya.
+  texts = texts.filter((s, i) =>
+    !texts.some((o, j) => j !== i && s.length > o.length &&
+      s.includes(o)));
+  if (texts.length < 2) {
+    texts = (root.innerText || '').split('\n')
+      .map(s => s.trim()).filter(s => s.length > 1);
+  }
+  return texts.slice(-80);
+};
+window.__mgFill = (text) => {
+  const input = document.querySelector(
+    'textarea,[contenteditable=true]');
+  if (!input) return '';
+  input.focus();
+  if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
+    const proto = input.tagName === 'TEXTAREA'
+      ? HTMLTextAreaElement.prototype
+      : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value')
+      .set.call(input, text);
+  } else {
+    document.execCommand('selectAll', false, null);
+    document.execCommand('insertText', false, text);
+  }
+  input.dispatchEvent(new Event('input', {bubbles: true}));
+  input.dispatchEvent(new Event('change', {bubbles: true}));
+  return (input.value ?? input.innerText ?? '').trim();
+};
+window.__mgEnter = () => {
+  const input = document.querySelector(
+    'textarea,[contenteditable=true]');
+  if (!input) return false;
+  for (const type of ['keydown', 'keypress', 'keyup']) {
+    input.dispatchEvent(new KeyboardEvent(type, {
+      key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+      bubbles: true, cancelable: true}));
+  }
+  return true;
+};
+window.__mgClickSend = () => {
+  const buttons = [...document.querySelectorAll(
+    'button:not([disabled])')];
+  const send = buttons.find(b =>
+    /send|kirim/i.test(b.getAttribute('aria-label') || ''));
+  if (!send) return false;
+  send.click();
+  return true;
+};
+window.__mgInputValue = () => {
+  const input = document.querySelector(
+    'textarea,[contenteditable=true]');
+  return input ? (input.value ?? input.innerText ?? '').trim() : '';
+};
+
+    """
 
     private func save() {
         let defaults = UserDefaults.standard

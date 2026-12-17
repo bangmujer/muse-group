@@ -11,6 +11,10 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - name: Buat ikon dari logo
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 scripts/make-icons.py
       - uses: dtolnay/rust-toolchain@stable
       - name: Tes relay
         run: node --test tests/worker.test.mjs
@@ -29,6 +33,10 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - name: Buat ikon dari logo
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 scripts/make-icons.py
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Generate Xcode project
@@ -59,6 +67,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Buat ikon dari logo
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 scripts/make-icons.py
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -79,6 +91,10 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Buat ikon dari logo
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 scripts/make-icons.py
       - uses: dtolnay/rust-toolchain@stable
       - name: Install Tauri CLI
         run: cargo install tauri-cli --version "^2" --locked

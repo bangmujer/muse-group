@@ -40,12 +40,15 @@ struct ContentView: View {
                         TextField("Pesan grup… @agent, @akun, @all",
                                   text: $composer)
                             .textFieldStyle(.roundedBorder)
+                        if store.busy {
+                            Button("Batal") { store.cancelSend() }
+                        }
                         Button("Kirim") {
                             let text = composer
                             composer = ""
-                            Task { await store.send(text) }
+                            store.send(text)
                         }
-                        .disabled(store.busy)
+                        .disabled(store.busy || composer.isEmpty)
                     }
                     .padding(12)
                 }
