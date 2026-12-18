@@ -214,7 +214,7 @@ final class GroupStore: ObservableObject {
             wav.append(Data(count: Int(dataSize)))
             silentPlayer = try AVAudioPlayer(data: wav)
             silentPlayer?.numberOfLoops = -1
-            silentPlayer?.volume = 0
+            silentPlayer?.volume = 0.01
             silentPlayer?.play()
         } catch {
             status = "Audio latar gagal: \(error.localizedDescription)"
@@ -307,6 +307,11 @@ final class GroupStore: ObservableObject {
             if moved { save() }
             // Foto akun (mis. Scout) otomatis mengikuti
             // avatar akun Muse-nya, dicek berkala.
+            // Jaga audio latar tetap berputar; bila
+            // berhenti (interupsi/telepon), hidupkan lagi.
+            if silentPlayer?.isPlaying != true {
+                startSilentAudio()
+            }
             for actor in actors {
                 await refreshHealth(actor)
             }
