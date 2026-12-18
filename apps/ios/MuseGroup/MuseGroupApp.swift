@@ -954,9 +954,12 @@ final class GroupStore: ObservableObject {
             "Jawab HANYA sebagai \(actor.name).\n"
         let topicTitle = topicId.flatMap { id in
             topics.first { $0.id == id }?.title }
-        let relay = persona +
-            (topicTitle.map {
-                "[Diskusi: \($0)]\n" } ?? "") +
+        // Judul diskusi di baris pertama supaya
+        // side chat parkir agent mengikuti nama
+        // diskusinya.
+        let relay = (topicTitle.map {
+                "Diskusi: \($0)\n" } ?? "") +
+            persona +
             "[Muse Group — dari \(from)] \(text)\n" +
             "Balas di grup; sebut @nama bila perlu membangunkan " +
             "anggota lain."
