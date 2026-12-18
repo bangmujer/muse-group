@@ -248,7 +248,11 @@ final class GroupStore: ObservableObject {
                     now.insert(actor.name)
                     missingComposer[actor.id] = 0
                 } else if !busy,
-                          let parked = actor.parkedURL,
+                          let parked = actor.parkedURL
+                            ?? actor.lastURL
+                            ?? (actor.kind == "account"
+                                ? "https://muse.ai/"
+                                : nil),
                           let url = URL(string: parked) {
                     // Sering keputus: composer hilang
                     // (halaman tertidur/berpindah). Pulihkan
@@ -272,6 +276,20 @@ final class GroupStore: ObservableObject {
                 }
             }
             if now != online { online = now }
+            // Keepalive: sentuh halaman tiap aktor
+            // (termasuk akun Scout) agar WebKit tidak
+            // menidurkannya dan semua tetap online.
+            for actor in actors {
+                _ = try? await webView(for: actor)
+                    .evaluateJavaScript("""
+                    document.dispatchEvent(
+                      new MouseEvent('mousemove',
+                        {bubbles: true}));
+                    window.scrollBy(0, 1);
+                    window.scrollBy(0, -1);
+                    true
+                    """)
+            }
             // Simpan posisi parkir tiap aktor (bukan halaman
             // login) agar relaunch membuka side chat yang sama.
             var moved = false
