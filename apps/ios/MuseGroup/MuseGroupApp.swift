@@ -38,6 +38,11 @@ struct Actor: Identifiable, Codable, Hashable {
     /// Agent bisa dihidupkan/dimatikan dari menu Kru;
     /// yang mati tidak dibangunkan @all/@nama.
     var enabled: Bool? = true
+    /// Dokumen Markdown per agent: skill/task/agents.
+    /// Isinya disisipkan ke prompt relay agent ini.
+    var skillMD: String? = nil
+    var taskMD: String? = nil
+    var agentsMD: String? = nil
 }
 
 struct Topic: Identifiable, Codable {
@@ -527,6 +532,39 @@ final class GroupStore: ObservableObject {
         }
     }
 
+    private func docsText(_ actor: Actor) -> String {
+        var out = ""
+        if let s = actor.skillMD, !s.isEmpty {
+            out += "SKILL.md kamu (ikuti persis):\n"
+                + s + "\n"
+        }
+        if let s = actor.taskMD, !s.isEmpty {
+            out += "TASK.md kamu (tugas berjalan):\n"
+                + s + "\n"
+        }
+        if let s = actor.agentsMD, !s.isEmpty {
+            out += "AGENTS.md kamu (aturan kerja):\n"
+                + s + "\n"
+        }
+        if !out.isEmpty {
+            out += "Kerjakan sesuai dokumen di atas; " +
+                "jangan bertanya ulang hal yang sudah " +
+                "tertulis di sana.\n"
+        }
+        return out
+    }
+
+    func setDocs(_ actor: Actor, skill: String,
+                 task: String, agents: String) {
+        if let i = actors.firstIndex(
+            where: { $0.id == actor.id }) {
+            actors[i].skillMD = skill
+            actors[i].taskMD = task
+            actors[i].agentsMD = agents
+            save()
+        }
+    }
+
     func setEnabled(_ actor: Actor, _ on: Bool) {
         if let i = actors.firstIndex(
             where: { $0.id == actor.id }) {
@@ -1011,6 +1049,7 @@ final class GroupStore: ObservableObject {
             "pesan berikutnya. Jangan bagikan sebelum " +
             "diizinkan." +
             grantsText(actor) + "\n" +
+            docsText(actor) +
             "Jawab HANYA sebagai \(actor.name).\n"
         let topicTitle = topicId.flatMap { id in
             topics.first { $0.id == id }?.title }

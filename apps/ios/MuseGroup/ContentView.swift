@@ -732,6 +732,7 @@ struct AccountDetailView: View {
     @State private var selectedActor: Actor?
     @State private var showingAddAgent = false
     @State private var editingJob: Actor?
+    @State private var editingDocs: Actor?
     @State private var photoActor: Actor?
     @State private var photoItem: PhotosPickerItem?
     @State private var fixMessage = ""
@@ -858,6 +859,14 @@ struct AccountDetailView: View {
                                 }
                                 .buttonStyle(.plain)
                                 Button {
+                                    editingDocs = agent
+                                } label: {
+                                    Image(systemName:
+                                        "doc.text.circle")
+                                        .font(.title3)
+                                }
+                                .buttonStyle(.plain)
+                                Button {
                                     editingJob = agent
                                 } label: {
                                     Image(systemName:
@@ -943,6 +952,11 @@ struct AccountDetailView: View {
         .sheet(item: $editingJob) { actor in
             JobEditView(store: store, actor: actor) {
                 editingJob = nil
+            }
+        }
+        .sheet(item: $editingDocs) { actor in
+            DocsEditView(store: store, actor: actor) {
+                editingDocs = nil
             }
         }
         .photosPicker(
@@ -2426,5 +2440,64 @@ struct NotesView: View {
         draft.split(whereSeparator: {
             $0.isWhitespace
         }).count
+    }
+}
+
+
+/// Editor skill.md / task.md / agents.md per agent:
+/// tempel atau ketik Markdown, disimpan dan disisipkan
+/// ke prompt relay agent itu.
+struct DocsEditView: View {
+    @ObservedObject var store: GroupStore
+    let actor: Actor
+    var done: () -> Void
+    @State private var skill = ""
+    @State private var task = ""
+    @State private var agents = ""
+    @State private var tab = 0
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 12) {
+                Picker("", selection: $tab) {
+                    Text("skill.md").tag(0)
+                    Text("task.md").tag(1)
+                    Text("agents.md").tag(2)
+                }
+                .pickerStyle(.segmented)
+                TextEditor(text: tab == 0 ? $skill
+                    : tab == 1 ? $task : $agents)
+                    .font(.system(.body,
+                                  design: .monospaced))
+                    .overlay(RoundedRectangle(
+                        cornerRadius: 12)
+                        .stroke(.secondary.opacity(0.3)))
+                Text("Isi dokumen ini disisipkan ke " +
+                     "setiap pesan relay @\(actor.name) " +
+                     "supaya dia bekerja sesuai skill " +
+                     "tanpa bertanya ulang.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding()
+            .navigationTitle("Dokumen @\(actor.name)")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Batal") { done() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Simpan") {
+                        store.setDocs(actor, skill: skill,
+                                      task: task,
+                                      agents: agents)
+                        done()
+                    }
+                }
+            }
+            .onAppear {
+                skill = actor.skillMD ?? ""
+                task = actor.taskMD ?? ""
+                agents = actor.agentsMD ?? ""
+            }
+        }
     }
 }
