@@ -24,9 +24,9 @@ table{border-collapse:collapse}th,td{border:1px solid #8886;padding:6px}
 .dot.on{background:#22c55e}
 small{opacity:.75}
 .permit{border:1px solid #f59e0b}
-#docsModal{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center;z-index:10}
-#docsModal[hidden]{display:none}
-#docsCard{background:Canvas;color:CanvasText;border-radius:16px;padding:16px;width:min(680px,92vw);max-height:90vh;display:flex;flex-direction:column;gap:10px}
+#docsModal,#apiModal{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center;z-index:10}
+#docsModal[hidden],#apiModal[hidden]{display:none}
+#docsCard,#apiCard{background:Canvas;color:CanvasText;border-radius:16px;padding:16px;width:min(680px,92vw);max-height:90vh;display:flex;flex-direction:column;gap:10px}
 #docsText{width:100%;box-sizing:border-box;font-family:ui-monospace,monospace}
 </style></head><body>
 <aside>
@@ -47,6 +47,13 @@ small{opacity:.75}
 <button id="send" class="primary">Kirim</button>
 </div></footer>
 </main>
+<div id="apiModal" hidden><div id="apiCard">
+<div class="row"><b id="apiTitle">API</b><span class="grow"></span><button id="apiCancel">Batal</button><button id="apiSave" class="primary">Simpan</button></div>
+<label>Base URL <input id="apiBase" class="grow" style="width:100%;box-sizing:border-box" placeholder="https://api.openai.com/v1"></label>
+<label>API key <input id="apiKey" type="password" class="grow" style="width:100%;box-sizing:border-box" placeholder="sk-…" autocomplete="off"></label>
+<label>Model <input id="apiModel" class="grow" style="width:100%;box-sizing:border-box" placeholder="gpt-4o-mini"></label>
+<small>POST {base}/chat/completions. Base URL, API key, dan model tersimpan hanya di perangkat ini dan tidak dikirim ke chat grup.</small>
+</div></div>
 <div id="docsModal" hidden><div id="docsCard">
 <div class="row"><b id="docsTitle">Dokumen</b><span class="grow"></span><button id="docsCancel">Batal</button><button id="docsSave" class="primary">Simpan</button></div>
 <div class="row"><button data-doctab="skillMD">skill.md</button><button data-doctab="taskMD">task.md</button><button data-doctab="agentsMD">agents.md</button></div>
@@ -58,14 +65,31 @@ const invoke=window.__TAURI__.core.invoke;
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
-const geminiDefault={id:"gemini",name:"Gemini",role:"Google Gemini",kind:"account",accountId:"gemini",persona:"",job:"Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.",service:"gemini",enabled:true,skillMD:"",taskMD:"",agentsMD:""};
-let actors=load("actors",null)||[geminiDefault,
+const RISET_JOB="Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.";
+const risetActor=(id,name,role,extra={})=>({id,name,role,kind:"account",accountId:id,persona:"",job:RISET_JOB,service:id,enabled:true,skillMD:"",taskMD:"",agentsMD:"",...extra});
+// Aktor layanan persis iOS: 8 webview + OpenAI format API.
+const serviceDefaults=[
+ risetActor("gemini","Gemini","Google Gemini"),
+ risetActor("doubao","Doubao","Doubao AI"),
+ risetActor("deepseek","DeepSeek","DeepSeek AI"),
+ risetActor("kimi","Kimi","Kimi AI"),
+ risetActor("qwen","Qwen","Qwen AI"),
+ risetActor("copilot","Copilot","Microsoft Copilot"),
+ risetActor("grok","Grok","Grok AI"),
+ risetActor("mistral","Mistral","Mistral Le Chat"),
+ risetActor("openai","OpenAI","Format OpenAI (API)",{apiBase:"https://api.openai.com/v1",apiKey:"",apiModel:"gpt-4o-mini"})];
+let actors=load("actors",null)||[...serviceDefaults,
  {id:"scout",name:"Scout",role:"Koordinator",kind:"account",accountId:"scout",persona:"",job:"Koordinator grup: membagi tugas, merangkum hasil, memastikan keputusan akhir jelas."},
  {id:"agent-arsitek",name:"Arsitek",role:"Desain & arsitektur",kind:"agent",accountId:"scout",persona:"",job:"Desain & arsitektur: rancangan dan keputusan desain. Bukan menulis kode produksi."},
  {id:"agent-engineer",name:"Engineer",role:"Implementasi",kind:"agent",accountId:"scout",persona:"",job:"Implementasi: menulis dan memperbaiki kode sesuai rancangan."},
  {id:"agent-qa",name:"QA",role:"Pengujian",kind:"agent",accountId:"scout",persona:"",job:"Pengujian: menguji, mencari bug, memverifikasi perbaikan."},{id:"agent-reverse",name:"Reverse",role:"Reverse Engineering & Build",kind:"agent",accountId:"scout",persona:"",job:"Reverse engineering IPA/APK/EXE/dylib iOS milik sendiri/izin pemilik: analisis struktur dan binary, patch/build ulang, jalankan build di GitHub Actions runner sampai artifact keluar."},{id:"agent-akademik",name:"Akademik",role:"Perkuliahan & Skripsi",kind:"agent",accountId:"scout",persona:"",job:"Perkuliahan: revisi skripsi, parafrase, sitasi, metodologi, analisis data, presentasi sidang. Membantu menulis/merevisi, bukan mengarang data."},{id:"agent-travel",name:"Travel",role:"Tiket & Perjalanan",kind:"agent",accountId:"scout",persona:"",job:"Tiket dan perjalanan: cari/bandingkan tiket pesawat/kereta/kapal, hotel, itinerary, siapkan pemesanan. Pembayaran akhir wajib izin pemilik."},{id:"agent-bisnis",name:"Bisnis",role:"Bisnis & Usaha",kind:"agent",accountId:"scout",persona:"",job:"Bisnis: ide usaha, hitung modal/harga/keuntungan, strategi jualan, proposal."},{id:"agent-konten",name:"Konten",role:"Konten & Media Sosial",kind:"agent",accountId:"scout",persona:"",job:"Konten: script video, caption, ide konten, jadwal posting, thumbnail."},{id:"agent-data",name:"Data",role:"Data & Statistik",kind:"agent",accountId:"scout",persona:"",job:"Data: olah spreadsheet/CSV, grafik, ringkasan angka, statistik."},{id:"agent-keuangan",name:"Keuangan",role:"Keuangan Pribadi",kind:"agent",accountId:"scout",persona:"",job:"Keuangan: catat pengeluaran, anggaran, pengingat tagihan."},{id:"agent-sehat",name:"Sehat",role:"Kesehatan & Kebugaran",kind:"agent",accountId:"scout",persona:"",job:"Sehat: jadwal olahraga, pola makan, pengingat obat. Bukan pengganti dokter."}];
-for(const d of [geminiDefault,{id:"agent-bisnis",name:"Bisnis",role:"Bisnis & Usaha",kind:"agent",accountId:"scout",persona:"",job:"Bisnis: ide usaha, hitung modal/harga/keuntungan, strategi jualan, proposal."},{id:"agent-konten",name:"Konten",role:"Konten & Media Sosial",kind:"agent",accountId:"scout",persona:"",job:"Konten: script video, caption, ide konten, jadwal posting, thumbnail."},{id:"agent-data",name:"Data",role:"Data & Statistik",kind:"agent",accountId:"scout",persona:"",job:"Data: olah spreadsheet/CSV, grafik, ringkasan angka, statistik."},{id:"agent-keuangan",name:"Keuangan",role:"Keuangan Pribadi",kind:"agent",accountId:"scout",persona:"",job:"Keuangan: catat pengeluaran, anggaran, pengingat tagihan."},{id:"agent-sehat",name:"Sehat",role:"Kesehatan & Kebugaran",kind:"agent",accountId:"scout",persona:"",job:"Sehat: jadwal olahraga, pola makan, pengingat obat. Bukan pengganti dokter."},{id:"agent-reverse",name:"Reverse",role:"Reverse Engineering & Build",kind:"agent",accountId:"scout",persona:"",job:"Reverse engineering IPA/APK/EXE/dylib iOS milik sendiri/izin pemilik: analisis struktur dan binary, patch/build ulang, jalankan build di GitHub Actions runner sampai artifact keluar."},{id:"agent-akademik",name:"Akademik",role:"Perkuliahan & Skripsi",kind:"agent",accountId:"scout",persona:"",job:"Perkuliahan: revisi skripsi, parafrase, sitasi, metodologi, analisis data, presentasi sidang. Membantu menulis/merevisi, bukan mengarang data."},{id:"agent-travel",name:"Travel",role:"Tiket & Perjalanan",kind:"agent",accountId:"scout",persona:"",job:"Tiket dan perjalanan: cari/bandingkan tiket pesawat/kereta/kapal, hotel, itinerary, siapkan pemesanan. Pembayaran akhir wajib izin pemilik."}]) if(!actors.some(a=>a.id===d.id)) actors.push(d);
-{const g=actors.find(a=>a.id==="gemini");if(g&&!g.service)g.service="gemini"}
+for(const d of [...serviceDefaults,{id:"agent-bisnis",name:"Bisnis",role:"Bisnis & Usaha",kind:"agent",accountId:"scout",persona:"",job:"Bisnis: ide usaha, hitung modal/harga/keuntungan, strategi jualan, proposal."},{id:"agent-konten",name:"Konten",role:"Konten & Media Sosial",kind:"agent",accountId:"scout",persona:"",job:"Konten: script video, caption, ide konten, jadwal posting, thumbnail."},{id:"agent-data",name:"Data",role:"Data & Statistik",kind:"agent",accountId:"scout",persona:"",job:"Data: olah spreadsheet/CSV, grafik, ringkasan angka, statistik."},{id:"agent-keuangan",name:"Keuangan",role:"Keuangan Pribadi",kind:"agent",accountId:"scout",persona:"",job:"Keuangan: catat pengeluaran, anggaran, pengingat tagihan."},{id:"agent-sehat",name:"Sehat",role:"Kesehatan & Kebugaran",kind:"agent",accountId:"scout",persona:"",job:"Sehat: jadwal olahraga, pola makan, pengingat obat. Bukan pengganti dokter."},{id:"agent-reverse",name:"Reverse",role:"Reverse Engineering & Build",kind:"agent",accountId:"scout",persona:"",job:"Reverse engineering IPA/APK/EXE/dylib iOS milik sendiri/izin pemilik: analisis struktur dan binary, patch/build ulang, jalankan build di GitHub Actions runner sampai artifact keluar."},{id:"agent-akademik",name:"Akademik",role:"Perkuliahan & Skripsi",kind:"agent",accountId:"scout",persona:"",job:"Perkuliahan: revisi skripsi, parafrase, sitasi, metodologi, analisis data, presentasi sidang. Membantu menulis/merevisi, bukan mengarang data."},{id:"agent-travel",name:"Travel",role:"Tiket & Perjalanan",kind:"agent",accountId:"scout",persona:"",job:"Tiket dan perjalanan: cari/bandingkan tiket pesawat/kereta/kapal, hotel, itinerary, siapkan pemesanan. Pembayaran akhir wajib izin pemilik."}]) if(!actors.some(a=>a.id===d.id)) actors.push(d);
+// Pengguna lama: aktor layanan yang service-nya belum
+// tersimpan dilengkapi; aktor/foto/job/sakelar tersimpan
+// tidak diubah. Aktor API tidak punya parkir/jendela web.
+for(const a of actors){
+ if(!a.service&&serviceDefaults.some(d=>d.id===a.id))a.service=a.id;
+ if(a.service==="openai"){a.apiBase||="https://api.openai.com/v1";a.apiKey??="";a.apiModel||="gpt-4o-mini";delete a.parkedUrl;delete a.lastUrl}}
 // Data lama: enabled kosong = hidup; dokumen kosong = "".
 for(const a of actors){if(a.enabled==null)a.enabled=true;a.skillMD??="";a.taskMD??="";a.agentsMD??=""}
 let messages=load("messages",[]),topics=load("topics",[]),tasks=load("tasks",[]);
@@ -100,14 +124,19 @@ function md(text){const lines=String(text).split("\n");let h="",i=0;
   }else if(tr){h+="<p>"+inlineMd(lines[i])+"</p>";i++;}else i++;}
  return h;}
 const actorByName=n=>actors.find(a=>a.name===n);
-// Layanan aktor mengikuti akunnya: "gemini" atau "muse" (bawaan).
-const serviceOf=a=>{const acc=actors.find(x=>x.id===a.accountId)||a;return acc.service==="gemini"?"gemini":"muse"};
-const serviceHost=a=>serviceOf(a)==="gemini"?"gemini.google.com":"muse.ai";
+// Layanan aktor mengikuti akunnya (persis iOS): webview
+// gemini/doubao/deepseek/kimi/qwen/copilot/grok/mistral,
+// "openai" lewat API, selain itu "muse" (bawaan).
+const SERVICE_HOSTS={gemini:"gemini.google.com",doubao:"www.doubao.com",deepseek:"chat.deepseek.com",kimi:"www.kimi.com",qwen:"chat.qwen.ai",copilot:"copilot.microsoft.com",grok:"grok.com",mistral:"chat.mistral.ai"};
+const serviceOf=a=>{const acc=actors.find(x=>x.id===a.accountId)||a;
+ return (SERVICE_HOSTS[acc.service]||acc.service==="openai")?acc.service:"muse"};
+const serviceHost=a=>SERVICE_HOSTS[serviceOf(a)]||"muse.ai";
 // lastUrl/parkedUrl hanya diterima bila host sesuai service.
 const hostOk=(a,url)=>{try{return !!url&&new URL(url).hostname===serviceHost(a)}catch{return false}};
-const parkedOk=a=>hostOk(a,a.parkedUrl)?a.parkedUrl:null;
+const parkedOk=a=>serviceOf(a)==="openai"?null:(hostOk(a,a.parkedUrl)?a.parkedUrl:null);
 const startUrl=a=>parkedOk(a)||(hostOk(a,a.lastUrl)?a.lastUrl:null);
-const openActor=a=>invoke("open_actor",{actorId:a.id,accountId:a.accountId,title:a.name,url:startUrl(a),service:serviceOf(a)});
+const openActor=a=>{if(serviceOf(a)==="openai"){openApi(a);return}
+ return invoke("open_actor",{actorId:a.id,accountId:a.accountId,title:a.name,url:startUrl(a),service:serviceOf(a)})};
 function docsText(a){let out="";
  if(a.skillMD)out+="SKILL.md kamu (ikuti persis):\n"+a.skillMD+"\n";
  if(a.taskMD)out+="TASK.md kamu (tugas berjalan):\n"+a.taskMD+"\n";
@@ -130,10 +159,35 @@ const emptyConf=t=>{const ok=new Set(["siap","oke","ok","hadir","aman","masuk","
  const w=t.toLowerCase().replace(/@[^\s]+/g," ").split(/[^a-z]+/).filter(Boolean);
  return w.length>=1&&w.length<=4&&w.every(x=>ok.has(x))};
 function jobText(a){return a.job||a.persona||a.role}
+// Aktor format OpenAI: POST {base}/chat/completions.
+// Error hanya menyebut status/penyebab umum — API key dan
+// isi respons error tidak pernah masuk chat/log.
+async function openAIReply(actor,text){
+ // Agent di bawah akun OpenAI memakai key akunnya.
+ actor=actors.find(a=>a.id===actor.accountId)||actor;
+ const key=(actor.apiKey||"").trim();
+ if(!key)throw new Error("API key belum diisi di menu Kru");
+ const base=(actor.apiBase||"https://api.openai.com/v1").trim().replace(/\/+$/,"");
+ if(!base.startsWith("https://"))throw new Error("base URL API harus https:// (atur di Kru)");
+ let res;
+ try{res=await fetch(base+"/chat/completions",{method:"POST",
+  headers:{"Authorization":"Bearer "+key,"Content-Type":"application/json"},
+  body:JSON.stringify({model:(actor.apiModel||"").trim()||"gpt-4o-mini",
+   messages:[{role:"user",content:text}]})})}
+ catch{throw new Error("API tidak menjawab (jaringan/CORS)")}
+ if(!res.ok)throw new Error("API menjawab HTTP "+res.status+" (cek base URL/model/API key di Kru)");
+ const obj=await res.json().catch(()=>null);
+ const content=obj?.choices?.[0]?.message?.content;
+ const reply=typeof content==="string"?content:
+  Array.isArray(content)?content.map(c=>c?.text||"").filter(Boolean).join("\n"):"";
+ if(!reply)throw new Error("API tidak menjawab");
+ return reply}
 async function deliver(actor,from,text,hop,attach){
  $("status").textContent="Mengantar ke "+actor.name+"…";
+ const isApi=serviceOf(actor)==="openai";
  const parked=parkedOk(actor);
- if(!parked){append({from:actor.name,text:"⚠️ Tidak ada balasan (belum diparkir di side chat). Buka tab Kru → @"+actor.name+", parkir di side chat khusus grup, lalu kirim lagi.",at:Date.now()});return}
+ if(!isApi&&!parked){append({from:actor.name,text:"⚠️ Tidak ada balasan (belum diparkir di side chat). Buka tab Kru → @"+actor.name+", parkir di side chat khusus grup, lalu kirim lagi.",at:Date.now()});return}
+ if(isApi&&attach){append({from:actor.name,text:"⚠️ Tidak ada balasan (lampiran belum didukung aktor API OpenAI). Kirim teks saja ke @"+actor.name+".",at:Date.now()});return}
  const roster=actors.filter(a=>a.id!==actor.id).map(a=>"@"+a.name+" ("+a.role+")").join(", ");
  const mine=grants.filter(g=>g.actorId===actor.id);
  const persona='Kamu adalah '+(actor.kind==="agent"?"agent ":"")+'"'+actor.name+'" ('+actor.role+") di grup Muse Group.\nJOB KAMU: "+jobText(actor)+
@@ -143,10 +197,12 @@ async function deliver(actor,from,text,hop,attach){
  "\n"+docsText(actor)+"Jawab HANYA sebagai "+actor.name+".\n";
  const topic=topics.find(t=>t.id===topicId);
  let reply="";
- try{reply=await invoke("relay_send",{actorId:actor.id,accountId:actor.accountId,title:actor.name,
-  text:persona+(topic?"[Diskusi: "+topic.title+"]\n":"")+"[Muse Group — dari "+from+"] "+text+"\nBalas di grup; sebut @nama bila perlu.",
+ const relayText=persona+(topic?"[Diskusi: "+topic.title+"]\n":"")+"[Muse Group — dari "+from+"] "+text+"\nBalas di grup; sebut @nama bila perlu.";
+ try{reply=isApi?await openAIReply(actor,relayText)
+  :await invoke("relay_send",{actorId:actor.id,accountId:actor.accountId,title:actor.name,
+  text:relayText,
   parkedUrl:parked,service:serviceOf(actor),attachment:attach||null});}
- catch(e){append({from:actor.name,text:"⚠️ Tidak ada balasan ("+e+"). Buka tab Kru → @"+actor.name+", pastikan login dan parkir side chat, lalu kirim lagi.",at:Date.now()});return}
+ catch(e){append({from:actor.name,text:"⚠️ Tidak ada balasan ("+(e?.message||e)+"). Buka tab Kru → @"+actor.name+(isApi?", atur base URL/API key/model lewat Atur API, lalu kirim lagi.":", pastikan login dan parkir side chat, lalu kirim lagi."),at:Date.now()});return}
  if(!reply)return;
  append({from:actor.name,text:reply,at:Date.now()});
  if(window.Notification&&Notification.permission==="granted")new Notification("Muse Group · @"+actor.name,{body:reply.slice(0,160)});
@@ -274,12 +330,13 @@ function render(){
      (parkedOk(a)?"parkir side chat ✓":"belum parkir ⚠️")+(a.enabled===false?" · mati":"")+"</small></div><div><small>Job: "+esc(jobText(a))+"</small></div>"+
      "<div><small>Status siap: "+esc(a.health||"belum diperiksa")+"</small></div>"+actorButtons(a)+"</div>").join("")+
     '<button data-addagent="'+acc.id+'">+ Tambah agent di akun ini</button></div>'}).join("")+
-   '<button id="addAccount" class="primary">+ Tambah Akun</button>'+
+   '<button id="addOpenAI" class="primary">+ Tambah Aktor OpenAI</button> <button id="addAccount">+ Tambah Akun</button>'+
    (grants.length?"<h3>Izin berbagi selamanya</h3>"+grants.map((g,i)=>'<div class="card">@'+esc(g.actorName)+": "+esc(g.what)+
     ' <button data-revoke="'+i+'">Cabut</button></div>').join(""):"");
   bindActorButtons();
   document.querySelectorAll("[data-revoke]").forEach(b=>b.onclick=()=>{grants.splice(+b.dataset.revoke,1);save();render()});
   $("addAccount").onclick=()=>addActor("account",null);
+  $("addOpenAI").onclick=addOpenAI;
   document.querySelectorAll("[data-addagent]").forEach(b=>b.onclick=()=>addActor("agent",b.dataset.addagent));
  }else if(tab==="Plugin"){
   feed.innerHTML="<h2>Katalog Plugin</h2><p><small>Plugin/konektor aslinya milik akun Muse masing-masing; katalog ini jalan pintas perintah relay.</small></p>"+
@@ -307,17 +364,21 @@ function render(){
  bindFeed();feed.scrollTop=feed.scrollHeight;
 }
 function actorButtons(a){
- return '<div class="row"><button data-open="'+a.id+'">Buka jendela</button>'+
+ const isApi=a.service==="openai";
+ return '<div class="row">'+(isApi?
+ '<button data-api="'+a.id+'">Atur API'+(a.apiKey?"":" (key belum diisi)")+'</button>':
+ '<button data-open="'+a.id+'">Buka jendela</button>'+
  '<button data-park="'+a.id+'">Parkir di chat ini</button>'+
- '<button data-fix="'+a.id+'">Perbaiki / Kalibrasi</button>'+
+ '<button data-fix="'+a.id+'">Perbaiki / Kalibrasi</button>')+
  '<button data-job="'+a.id+'">Atur job</button>'+
  (a.kind==="agent"?'<label class="chip"><input type="checkbox" data-enabled="'+a.id+'" '+(a.enabled!==false?"checked":"")+'> Hidup</label>'+
  '<button data-docs="'+a.id+'">Dokumen'+((a.skillMD||a.taskMD||a.agentsMD)?" ✓":"")+"</button>":"")+
  (a.kind==="agent"?'<label class="chip">Foto <input type="file" accept="image/*" data-photo="'+a.id+'" hidden></label>':
-  "<small>Foto mengikuti akun layanannya (atur di jendela akun)</small>")+"</div>"}
+  (isApi?"<small>API key tersimpan di perangkat ini</small>":"<small>Foto mengikuti akun layanannya (atur di jendela akun)</small>"))+"</div>"}
 function bindActorButtons(){
  const find=id=>actors.find(a=>a.id===id);
  document.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>openActor(find(b.dataset.open)));
+ document.querySelectorAll("[data-api]").forEach(b=>b.onclick=()=>openApi(find(b.dataset.api)));
  document.querySelectorAll("[data-park]").forEach(b=>b.onclick=async()=>{const a=find(b.dataset.park);
   const url=await invoke("actor_url",{actorId:a.id,accountId:a.accountId,title:a.name,service:serviceOf(a)});
   try{const u=new URL(url);if(u.hostname!==serviceHost(a)){
@@ -346,6 +407,31 @@ function addActor(kind,accountId){
  const job=prompt("Job description:","")||role;
  const id=(kind==="agent"?"agent-":"")+name.toLowerCase().replace(/[^a-z0-9]+/g,"-")+"-"+Date.now().toString(36);
  actors.push({id,name,role,kind,accountId:kind==="agent"?accountId:id,persona:"",job,enabled:true,skillMD:"",taskMD:"",agentsMD:"",...(kind==="account"?{service:"muse"}:{})});save();render()}
+function addOpenAI(){
+ // OpenAI2/3 dst, persis iOS; nomor dinaikkan sampai
+ // nama belum dipakai.
+ let n=actors.filter(a=>a.service==="openai").length+1;
+ while(actors.some(a=>a.name==="OpenAI"+n))n++;
+ const id="openai-api"+n+"-"+(Date.now()%100000);
+ actors.push(risetActor(id,"OpenAI"+n,"Format OpenAI (API)",
+  {service:"openai",apiBase:"https://api.openai.com/v1",apiKey:"",apiModel:"gpt-4o-mini"}));
+ save();render();
+ $("status").textContent="@OpenAI"+n+" ditambah — isi API key lewat tombol Atur API di Kru."}
+let apiActor=null;
+function openApi(a){if(!a)return;apiActor=a;
+ $("apiTitle").textContent="API @"+a.name;
+ $("apiBase").value=a.apiBase||"https://api.openai.com/v1";
+ $("apiKey").value=a.apiKey||"";
+ $("apiModel").value=a.apiModel||"gpt-4o-mini";
+ $("apiModal").hidden=false;$("apiBase").focus()}
+function closeApi(){apiActor=null;$("apiModal").hidden=true}
+$("apiCancel").onclick=closeApi;
+$("apiModal").addEventListener("click",e=>{if(e.target===$("apiModal"))closeApi()});
+$("apiSave").onclick=()=>{if(!apiActor)return;
+ apiActor.apiBase=$("apiBase").value.trim();
+ apiActor.apiKey=$("apiKey").value.trim();
+ apiActor.apiModel=$("apiModel").value.trim();
+ save();closeApi();render()};
 function editParticipants(topic){
  const names=actors.map(a=>(topic.participantIds?.includes(a.id)?"✓ ":"")+"@"+a.name).join("\n");
  const input=prompt("Peserta forum (tulis nama dipisah koma, kosong=semua):\n"+names,
@@ -397,7 +483,7 @@ $("fileInput").onchange=()=>{const file=$("fileInput").files[0];if(!file)return;
 $("send").onclick=async()=>{const text=$("composer").value.trim();if(!text&&!pendingAttach)return;
  $("composer").value="";$("mention").innerHTML="";const att=pendingAttach;
  pendingAttach=null;$("attachChip").innerHTML="";await sendText(text,att)};
-$("guide").onclick=()=>alert("Panduan Muse Group\n\n1. Kru: tambah akun, pemilik login sendiri.\n2. Tiap agent parkir di side chat khusus grup (tombol Parkir), bukan obrolan utama.\n3. Chat/Diskusi: @nama/@all, ketik @ untuk pilihan agent.\n4. Agent bekerja sesuai job; di luar job minta bantuan @nama.\n5. Kartu izin muncul sebelum agent membagikan info pemilik.\n6. Plugin: tombol perintah siap pakai per agent.");
+$("guide").onclick=()=>alert("Panduan Muse Group\n\n1. Kru: tambah akun, pemilik login sendiri.\n2. Tiap agent parkir di side chat khusus grup (tombol Parkir), bukan obrolan utama.\n3. Chat/Diskusi: @nama/@all, ketik @ untuk pilihan agent.\n4. Agent bekerja sesuai job; di luar job minta bantuan @nama.\n5. Kartu izin muncul sebelum agent membagikan info pemilik.\n6. Plugin: tombol perintah siap pakai per agent.\n7. @Gemini/@Doubao/@DeepSeek/@Kimi/@Qwen/@Copilot/@Grok/@Mistral: login + parkir di jendelanya. @OpenAI: isi base URL/API key/model lewat Atur API di Kru.");
 if(window.Notification&&Notification.permission==="default")Notification.requestPermission();
 render();
 </script></body></html>

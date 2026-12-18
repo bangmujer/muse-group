@@ -46,12 +46,15 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -63,7 +66,9 @@ import kotlin.coroutines.resume
  * estimasi token, job+foto agent, peserta diskusi,
  * autocomplete @mention, hapus pilih-banyak, reaksi,
  * balas kutip, keputusan jadi tugas, lampiran, notifikasi,
- * @Gemini, sakelar hidup/mati agent, dokumen
+ * @Gemini/@Doubao/@DeepSeek/@Kimi/@Qwen/@Copilot/
+ * @Grok/@Mistral/@OpenAI (API), sakelar hidup/mati
+ * agent, dokumen
  * skill.md/task.md/agents.md per agent.
  * Padanan audio senyap iOS: foreground service saat relay.
  */
@@ -78,9 +83,15 @@ data class Actor(
     // Dokumen Markdown per agent, disisipkan ke prompt relay.
     var skillMD: String? = null, var taskMD: String? = null,
     var agentsMD: String? = null,
-    // Layanan aktor: "muse" (bawaan/null) atau "gemini".
+    // Layanan aktor: "muse" (bawaan/null), webview
+    // gemini/doubao/deepseek/kimi/qwen/copilot/grok/
+    // mistral, atau "openai" (API chat/completions).
     var service: String? = null,
     var lastUrl: String? = null,
+    // Aktor format OpenAI: base URL, API key, model.
+    // Tersimpan hanya di perangkat ini (SharedPreferences).
+    var apiBase: String? = null, var apiKey: String? = null,
+    var apiModel: String? = null,
 )
 data class GroupMessage(
     val from: String, val text: String, val at: Long = System.currentTimeMillis(),
@@ -154,14 +165,28 @@ fun makeWebView(context: Context, profile: String,
     return view
 }
 
-/** Host layanan aktor: agent mengikuti akunnya, jadi agent
- * di bawah @Gemini membuka gemini.google.com, bukan Muse. */
-fun serviceHost(actor: Actor, actors: List<Actor>): String {
+/** Host webview tiap layanan (persis iOS). "openai" tidak
+ * punya webview: aktornya lewat API, bukan jendela. */
+val SERVICE_HOSTS = mapOf(
+    "gemini" to "gemini.google.com",
+    "doubao" to "www.doubao.com",
+    "deepseek" to "chat.deepseek.com",
+    "kimi" to "www.kimi.com",
+    "qwen" to "chat.qwen.ai",
+    "copilot" to "copilot.microsoft.com",
+    "grok" to "grok.com",
+    "mistral" to "chat.mistral.ai",
+)
+
+/** Layanan aktor mengikuti akunnya: agent di bawah akun
+ * @Gemini membuka gemini.google.com, bukan Muse. */
+fun serviceOf(actor: Actor, actors: List<Actor>): String {
     val account = actors.firstOrNull { it.id == actor.accountId }
         ?: actor
-    return if (account.service == "gemini")
-        "gemini.google.com" else "muse.ai"
+    return account.service ?: "muse"
 }
+fun serviceHost(actor: Actor, actors: List<Actor>): String =
+    SERVICE_HOSTS[serviceOf(actor, actors)] ?: "muse.ai"
 fun serviceHome(actor: Actor, actors: List<Actor>): String =
     "https://" + serviceHost(actor, actors) + "/"
 
@@ -275,7 +300,10 @@ fun MuseGroupApp() {
                     .put("taskMD", a.taskMD ?: JSONObject.NULL)
                     .put("agentsMD", a.agentsMD ?: JSONObject.NULL)
                     .put("service", a.service ?: JSONObject.NULL)
-                    .put("lastUrl", a.lastUrl ?: JSONObject.NULL)) }
+                    .put("lastUrl", a.lastUrl ?: JSONObject.NULL)
+                    .put("apiBase", a.apiBase ?: JSONObject.NULL)
+                    .put("apiKey", a.apiKey ?: JSONObject.NULL)
+                    .put("apiModel", a.apiModel ?: JSONObject.NULL)) }
             }.toString())
             .putString("messages", messagesJson(messages.takeLast(500)))
             .putString("topics", JSONArray().apply {
@@ -341,6 +369,17 @@ fun MuseGroupApp() {
     }
     suspend fun relaySend(actor: Actor, text: String,
                           attach: Attachment?): String {
+        // Aktor format OpenAI: POST chat/completions,
+        // tanpa webview/parkir (persis iOS).
+        if (serviceOf(actor, actors) == "openai") {
+            if (attach != null) throw Exception(
+                "lampiran belum didukung aktor API OpenAI")
+            // Agent di bawah akun OpenAI memakai API
+            // key/base/model akunnya.
+            val account = actors.firstOrNull {
+                it.id == actor.accountId } ?: actor
+            return openAIReply(account, text)
+        }
         val parked = validServiceUrl(actor.parkedUrl,
             serviceHost(actor, actors))
             ?: throw Exception("belum diparkir di side chat")
@@ -352,7 +391,7 @@ fun MuseGroupApp() {
             view.loadUrl(parked); delay(2500)
         }
         view.js(RELAY_JS); delay(500)
-        val before = rows(view).toSet()
+        val before = rows(view)
         var diag = ""
         var filled = false
         for (attempt in 0 until 4) {
@@ -403,9 +442,8 @@ fun MuseGroupApp() {
         var stable = 0
         for (i in 0 until 90) {
             delay(2000)
-            val fresh = rows(view).filter {
-                it !in before && "[Muse Group" !in it }
-            val candidate = fresh.lastOrNull() ?: continue
+            val candidate = newReply(before, rows(view))
+                ?: continue
             if (candidate == last) {
                 if (++stable >= 2) return last
             } else { stable = 0; last = candidate }
@@ -413,6 +451,105 @@ fun MuseGroupApp() {
         if (last.isEmpty()) throw Exception("balasan tidak terpanen")
         return last
     }
+    /** Baris baru sesudah pesan terkirim, beda himpunan
+     * multiset terhadap snapshot sebelum kirim; semua
+     * paragraf respons baru yang berurutan digabung
+     * (Gemini dll memecah balasan per paragraf) — persis
+     * newReply iOS. Baris status ("Memeriksa percakapan…"
+     * dll) sudah disaring di __mgRows. */
+    fun newReply(before: List<String>,
+                 after: List<String>): String? {
+        val pool = before.toMutableList()
+        val fresh = mutableListOf<String>()
+        for (row in after) {
+            if (!pool.remove(row)) fresh.add(row)
+        }
+        val probe = "[Muse Group"
+        val sentIdx = fresh.indexOfFirst { probe in it }
+        if (sentIdx < 0) {
+            // Cadangan: baris baru terakhir yang bukan
+            // potongan pesan terkirim.
+            return fresh.lastOrNull {
+                it.length > 1 && probe !in it }
+        }
+        val candidates = fresh.drop(sentIdx + 1).filter {
+            it.length > 1 && probe !in it }
+        return candidates.takeIf { it.isNotEmpty() }
+            ?.joinToString("\n\n")
+    }
+
+    /** Aktor format OpenAI: POST {base}/chat/completions
+     * dengan Bearer API key aktor ini. Error hanya menyebut
+     * status/penyebab umum — API key dan isi respons error
+     * tidak pernah masuk chat/log. */
+    suspend fun openAIReply(actor: Actor,
+                            text: String): String =
+        withContext(Dispatchers.IO) {
+            val key = actor.apiKey?.trim().orEmpty()
+            if (key.isEmpty()) throw Exception(
+                "API key belum diisi di menu Kru")
+            val base = (actor.apiBase
+                ?: "https://api.openai.com/v1")
+                .trim().trimEnd('/')
+            if (!base.startsWith("https://")) throw Exception(
+                "base URL API harus https:// (atur di Kru)")
+            val body = JSONObject()
+                .put("model", actor.apiModel?.trim()
+                    .takeUnless { it.isNullOrEmpty() }
+                    ?: "gpt-4o-mini")
+                .put("messages", JSONArray().put(JSONObject()
+                    .put("role", "user").put("content", text)))
+                .toString()
+            val conn = URL("$base/chat/completions")
+                .openConnection() as HttpURLConnection
+            try {
+                conn.requestMethod = "POST"
+                conn.connectTimeout = 30_000
+                conn.readTimeout = 120_000
+                conn.setRequestProperty(
+                    "Authorization", "Bearer $key")
+                conn.setRequestProperty(
+                    "Content-Type", "application/json")
+                conn.doOutput = true
+                conn.outputStream.use {
+                    it.write(body.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                if (code !in 200..299) throw Exception(
+                    "API menjawab HTTP $code " +
+                    "(cek base URL/model/API key di Kru)")
+                val raw = conn.inputStream.bufferedReader()
+                    .use { it.readText() }
+                val message = JSONObject(raw)
+                    .optJSONArray("choices")?.optJSONObject(0)
+                    ?.optJSONObject("message")
+                    ?: throw Exception("API tidak menjawab")
+                val content = message.opt("content")
+                val reply = when (content) {
+                    is String -> content
+                    is JSONArray -> (0 until content.length())
+                        .mapNotNull { i ->
+                            content.optJSONObject(i)
+                                ?.optString("text")
+                                ?.ifEmpty { null } }
+                        .joinToString("\n")
+                    else -> ""
+                }
+                if (reply.isEmpty()) throw Exception(
+                    "API tidak menjawab")
+                reply
+            } catch (e: Exception) {
+                // Jangan teruskan pesan mentah koneksi yang
+                // bisa memuat URL/key; cukup penyebab umum.
+                if (e.message?.startsWith("API") == true ||
+                        e.message?.startsWith("base URL") == true)
+                    throw e
+                throw Exception("API tidak menjawab " +
+                    "(jaringan/timeout)")
+            } finally {
+                conn.disconnect()
+            }
+        }
+
     suspend fun deliver(actor: Actor, from: String, text: String,
                         hop: Int, attach: Attachment?) {
         status = "Mengantar ke ${actor.name}…"
@@ -935,7 +1072,14 @@ fun MuseGroupApp() {
                                             actors = actors.toList()
                                             save()
                                         },
-                                        onPhoto = null)
+                                        onPhoto = null,
+                                        onApi = { base, key, model ->
+                                            account.apiBase = base
+                                            account.apiKey = key
+                                            account.apiModel = model
+                                            actors = actors.toList()
+                                            save()
+                                        })
                                     agents.forEach { agent ->
                                         Card {
                                             Column(
@@ -1025,10 +1169,40 @@ fun MuseGroupApp() {
                             }
                         }
                         item {
-                            Button(onClick = {
-                                addKind = "account"
-                                addAccountId = null
-                            }) { Text("+ Tambah Akun") }
+                            Row(horizontalArrangement =
+                                    Arrangement.spacedBy(8.dp)) {
+                                Button(onClick = {
+                                    // OpenAI2/3 dst, persis iOS;
+                                    // nomor dinaikkan sampai
+                                    // nama/id belum dipakai.
+                                    var n = actors.count {
+                                        it.service == "openai" } + 1
+                                    while (actors.any {
+                                            it.name == "OpenAI$n" })
+                                        n++
+                                    val id = "openai-api$n-" +
+                                        (System.currentTimeMillis()
+                                            % 100000)
+                                    actors = actors + Actor(
+                                        id, "OpenAI$n",
+                                        "Format OpenAI (API)",
+                                        "account", id,
+                                        job = RISET_JOB,
+                                        service = "openai",
+                                        apiBase =
+                                            "https://api.openai.com/v1",
+                                        apiModel = "gpt-4o-mini")
+                                    save()
+                                    status = "@OpenAI$n ditambah — " +
+                                        "isi API key lewat " +
+                                        "tombol Atur API di Kru."
+                                }) {
+                                    Text("+ Tambah Aktor OpenAI") }
+                                OutlinedButton(onClick = {
+                                    addKind = "account"
+                                    addAccountId = null
+                                }) { Text("+ Tambah Akun") }
+                            }
                         }
                         if (grants.isNotEmpty()) {
                             item {
@@ -1083,8 +1257,13 @@ fun MuseGroupApp() {
                                 }
                             }
                             OutlinedButton(onClick = {
-                                selected = actors.firstOrNull {
+                                val target = actors.firstOrNull {
                                     it.name == pluginActor }
+                                if (target?.service == "openai")
+                                    status = "@${target.name} aktor " +
+                                        "API: atur base URL/API " +
+                                        "key/model di tab Kru."
+                                else selected = target
                             }) {
                                 Text("Buka jendela akun " +
                                     "(hubungkan konektor/izin)")
@@ -1158,6 +1337,12 @@ fun MuseGroupApp() {
             title = { Text(actor.name) },
             text = {
                 Column {
+                    if (actor.service == "openai") {
+                        Text("Aktor API format OpenAI: tidak " +
+                            "ada jendela web/parkir. Atur base " +
+                            "URL, API key, dan model lewat " +
+                            "tombol Atur API di tab Kru.")
+                    } else {
                     AndroidView(factory = { webView(actor) },
                         modifier = Modifier.fillMaxWidth()
                             .height(520.dp))
@@ -1177,6 +1362,7 @@ fun MuseGroupApp() {
                         }
                     }, modifier = Modifier.fillMaxWidth()) {
                         Text("Parkir di chat ini")
+                    }
                     }
                 }
             },
@@ -1235,7 +1421,8 @@ suspend fun parkActor(actor: Actor, view: WebView, host: String,
     val url = view.url ?: ""
     val uri = Uri.parse(url)
     // Gerbang parkir mengikuti layanan aktor: @Gemini hanya
-    // gemini.google.com, akun Muse hanya muse.ai.
+    // gemini.google.com, @Doubao hanya www.doubao.com, dst,
+    // akun Muse hanya muse.ai. Aktor OpenAI tidak parkir.
     if (uri.host != host || uri.path == "/" ||
             uri.path.isNullOrEmpty()) {
         report("Belum bisa parkir: halaman ini masih obrolan " +
@@ -1330,16 +1517,29 @@ fun ActorButtons(actor: Actor, onOpen: () -> Unit,
                  onPark: () -> Unit, onFix: () -> Unit,
                  onJob: (String) -> Unit,
                  onPhoto: (() -> Unit)?,
-                 onDocs: ((String, String, String) -> Unit)? = null) {
+                 onDocs: ((String, String, String) -> Unit)? = null,
+                 onApi: ((String, String, String) -> Unit)? = null) {
     var editingJob by remember { mutableStateOf(false) }
     var editingDocs by remember { mutableStateOf(false) }
+    var editingApi by remember { mutableStateOf(false) }
+    val isApi = actor.service == "openai"
     Row(Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        OutlinedButton(onClick = onOpen) { Text("Buka jendela") }
-        OutlinedButton(onClick = onPark) {
-            Text("Parkir di chat ini") }
-        OutlinedButton(onClick = onFix) {
-            Text("Perbaiki / Kalibrasi") }
+        if (isApi) {
+            // Aktor API: tanpa jendela web/parkir/kalibrasi.
+            if (onApi != null)
+                OutlinedButton(onClick = { editingApi = true }) {
+                    Text(if (actor.apiKey.isNullOrEmpty())
+                        "Atur API (key belum diisi)"
+                        else "Atur API") }
+        } else {
+            OutlinedButton(onClick = onOpen) {
+                Text("Buka jendela") }
+            OutlinedButton(onClick = onPark) {
+                Text("Parkir di chat ini") }
+            OutlinedButton(onClick = onFix) {
+                Text("Perbaiki / Kalibrasi") }
+        }
         OutlinedButton(onClick = { editingJob = true }) {
             Text("Atur job") }
         if (onDocs != null)
@@ -1347,9 +1547,13 @@ fun ActorButtons(actor: Actor, onOpen: () -> Unit,
                 Text("Dokumen") }
         if (onPhoto != null)
             OutlinedButton(onClick = onPhoto) { Text("Foto") }
-        else Text(if (actor.service == "gemini")
-            "Foto mengikuti akun Gemini"
-            else "Foto mengikuti akun Muse",
+        else Text(when {
+                isApi -> "API key tersimpan di perangkat ini"
+                actor.service != null &&
+                    actor.service != "muse" ->
+                    "Foto mengikuti akun ${actor.name}"
+                else -> "Foto mengikuti akun Muse"
+            },
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 12.dp))
     }
@@ -1374,6 +1578,49 @@ fun ActorButtons(actor: Actor, onOpen: () -> Unit,
             },
             dismissButton = {
                 TextButton(onClick = { editingJob = false }) {
+                    Text("Batal") }
+            })
+    }
+    if (editingApi && onApi != null) {
+        var base by remember {
+            mutableStateOf(actor.apiBase
+                ?: "https://api.openai.com/v1") }
+        var key by remember {
+            mutableStateOf(actor.apiKey ?: "") }
+        var model by remember {
+            mutableStateOf(actor.apiModel ?: "gpt-4o-mini") }
+        AlertDialog(onDismissRequest = { editingApi = false },
+            title = { Text("API @${actor.name}") },
+            text = {
+                Column(verticalArrangement =
+                        Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(base, { base = it },
+                        label = { Text("Base URL (https://…)") },
+                        modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(key, { key = it },
+                        label = { Text("API key") },
+                        visualTransformation =
+                            PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(model, { model = it },
+                        label = { Text("Model") },
+                        modifier = Modifier.fillMaxWidth())
+                    Text("POST {base}/chat/completions. Base " +
+                        "URL, API key, dan model tersimpan " +
+                        "hanya di perangkat ini dan tidak " +
+                        "dikirim ke chat grup.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onApi.invoke(base.trim(), key.trim(),
+                        model.trim())
+                    editingApi = false
+                }) { Text("Simpan") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingApi = false }) {
                     Text("Batal") }
             })
     }
@@ -1776,9 +2023,32 @@ fun parseMessages(raw: String?): List<GroupMessage> {
     }.getOrDefault(emptyList())
 }
 
+const val RISET_JOB = "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi."
+
 private fun defaultActors(): List<Actor> = listOf(
         Actor("gemini", "Gemini", "Google Gemini", "account",
-            "gemini", service = "gemini", job = "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi."),
+            "gemini", service = "gemini", job = RISET_JOB),
+        Actor("doubao", "Doubao", "Doubao AI", "account",
+            "doubao", service = "doubao", job = RISET_JOB),
+        Actor("deepseek", "DeepSeek", "DeepSeek AI", "account",
+            "deepseek", service = "deepseek", job = RISET_JOB),
+        Actor("kimi", "Kimi", "Kimi AI", "account",
+            "kimi", service = "kimi", job = RISET_JOB),
+        Actor("qwen", "Qwen", "Qwen AI", "account",
+            "qwen", service = "qwen", job = RISET_JOB),
+        Actor("copilot", "Copilot", "Microsoft Copilot",
+            "account", "copilot", service = "copilot",
+            job = RISET_JOB),
+        Actor("grok", "Grok", "Grok AI", "account",
+            "grok", service = "grok", job = RISET_JOB),
+        Actor("mistral", "Mistral", "Mistral Le Chat",
+            "account", "mistral", service = "mistral",
+            job = RISET_JOB),
+        Actor("openai", "OpenAI", "Format OpenAI (API)",
+            "account", "openai", service = "openai",
+            job = RISET_JOB,
+            apiBase = "https://api.openai.com/v1",
+            apiModel = "gpt-4o-mini"),
         Actor("scout", "Scout", "Koordinator", "account", "scout",
             job = "Koordinator grup: membagi tugas, merangkum " +
                 "hasil, memastikan keputusan akhir jelas."),
@@ -1839,27 +2109,52 @@ private fun loadActors(
                         .ifEmpty { null },
                     lastUrl = o.optString("lastUrl")
                         .ifEmpty { o.optString("lastURL") }
+                        .ifEmpty { null },
+                    apiBase = o.optString("apiBase")
+                        .ifEmpty { null },
+                    apiKey = o.optString("apiKey")
+                        .ifEmpty { null },
+                    apiModel = o.optString("apiModel")
                         .ifEmpty { null })
             }
         }.getOrNull()
         if (saved != null && saved.isNotEmpty()) {
             val merged = saved.toMutableList()
             // Pengguna lama: aktor bawaan yang hilang
-            // (@Gemini, Reverse/Akademik/Travel/Bisnis/dll)
+            // (@Gemini/@Doubao/@DeepSeek/@Kimi/@Qwen/
+            // @Copilot/@Grok/@Mistral/@OpenAI, Reverse/dll)
             // ditambahkan, seperti migrasi iOS.
             defaultActors().forEach { d ->
                 if (merged.none { it.id == d.id }) merged.add(d)
             }
+            // Aktor bawaan lama yang service-nya belum
+            // tersimpan dilengkapi; aktor/foto/job/sakelar
+            // tersimpan tidak diubah.
+            val knownService = SERVICE_HOSTS.keys + "openai"
             merged.forEach { a ->
-                if (a.id == "gemini" && a.service == null)
-                    a.service = "gemini"
+                if (a.service == null && a.id in knownService)
+                    a.service = a.id
+                if (a.service == "openai") {
+                    if (a.apiBase.isNullOrEmpty())
+                        a.apiBase = "https://api.openai.com/v1"
+                    if (a.apiModel.isNullOrEmpty())
+                        a.apiModel = "gpt-4o-mini"
+                }
             }
             // URL parkir/terakhir dari layanan lain
-            // tidak diterima untuk aktor ini.
+            // tidak diterima untuk aktor ini; aktor API
+            // tidak punya parkir/jendela web.
             merged.forEach { a ->
-                val host = serviceHost(a, merged)
-                a.parkedUrl = validServiceUrl(a.parkedUrl, host)
-                a.lastUrl = validServiceUrl(a.lastUrl, host)
+                if (a.service == "openai") {
+                    a.parkedUrl = null
+                    a.lastUrl = null
+                } else {
+                    val host = serviceHost(a, merged)
+                    a.parkedUrl =
+                        validServiceUrl(a.parkedUrl, host)
+                    a.lastUrl =
+                        validServiceUrl(a.lastUrl, host)
+                }
             }
             return merged
         }

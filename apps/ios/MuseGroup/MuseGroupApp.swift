@@ -149,6 +149,8 @@ struct RelayAttachment {
 
 @MainActor
 final class GroupStore: ObservableObject {
+    /// Job aktor layanan riset (@Gemini/@OpenAI/dll).
+    static let risetJob = "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi."
     @Published var actors: [Actor] = [
         Actor(id: "gemini", name: "Gemini",
               role: "Google Gemini", kind: "account",
@@ -185,7 +187,7 @@ final class GroupStore: ObservableObject {
         Actor(id: "openai", name: "OpenAI",
               role: "Format OpenAI (API)", kind: "account",
               accountId: "openai",
-              job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "openai",
+              job: GroupStore.risetJob, service: "openai",
               apiBase: "https://api.openai.com/v1",
               apiModel: "gpt-4o-mini"),
         Actor(id: "scout", name: "Scout", role: "Koordinator",
@@ -267,7 +269,10 @@ final class GroupStore: ObservableObject {
         save()
         // Muat semua jendela aktor di latar supaya halaman
         // muse.ai-nya siap sebelum pesan pertama dikirim.
-        for actor in actors { _ = webView(for: actor) }
+        // Aktor format OpenAI lewat API: tanpa webview.
+        for actor in actors where !isAPIActor(actor) {
+            _ = webView(for: actor)
+        }
         startSilentAudio()
         Task { await watchOnline() }
     }
@@ -315,6 +320,15 @@ final class GroupStore: ObservableObject {
         while !Task.isCancelled {
             var now: Set<String> = []
             for actor in actors {
+                // Aktor API: tidak ada jendela/login/
+                // composer; online = key terisi dan
+                // base URL https (siap relay API).
+                if isAPIActor(actor) {
+                    if apiReady(actor) {
+                        now.insert(actor.name)
+                    }
+                    continue
+                }
                 let view = webView(for: actor)
                 let probe = try? await view.evaluateJavaScript("""
                     [...document.querySelectorAll(
@@ -362,7 +376,8 @@ final class GroupStore: ObservableObject {
             // Keepalive: sentuh halaman tiap aktor
             // (termasuk akun Scout) agar WebKit tidak
             // menidurkannya dan semua tetap online.
-            for actor in actors {
+            // Aktor API tidak punya halaman: dilewati.
+            for actor in actors where !isAPIActor(actor) {
                 _ = try? await webView(for: actor)
                     .evaluateJavaScript("""
                     document.dispatchEvent(
@@ -375,8 +390,9 @@ final class GroupStore: ObservableObject {
             }
             // Simpan posisi parkir tiap aktor (bukan halaman
             // login) agar relaunch membuka side chat yang sama.
+            // Aktor API tidak parkir: dilewati.
             var moved = false
-            for actor in actors {
+            for actor in actors where !isAPIActor(actor) {
                 guard let url = webViews[actor.id]?.url,
                       url.host == serviceHost(actor),
                       !url.path.lowercased().contains("login"),
@@ -416,6 +432,117 @@ final class GroupStore: ObservableObject {
         }
     }
 
+    /// Akun pemilik aktor (agent mengikuti akunnya).
+    func account(of actor: Actor) -> Actor {
+        actors.first { $0.id == actor.accountId } ?? actor
+    }
+
+    /// Aktor format OpenAI: service "openai" atau base
+    /// URL API terisi pada akunnya. Agent di bawah akun
+    /// OpenAI ikut format API dan memakai key akunnya —
+    /// tanpa webview, parkir, login, atau composer.
+    func isAPIActor(_ actor: Actor) -> Bool {
+        let account = account(of: actor)
+        return account.service == "openai" ||
+            !(account.apiBase ?? "")
+                .trimmingCharacters(in: .whitespaces)
+                .isEmpty
+    }
+
+    /// Base URL API akun aktor (bawaan OpenAI bila
+    /// kosong), tanpa garis miring di akhir.
+    func apiBase(of actor: Actor) -> String {
+        let base = (account(of: actor).apiBase ?? "")
+            .trimmingCharacters(in: .whitespaces)
+        var trimmed = base.isEmpty
+            ? "https://api.openai.com/v1" : base
+        while trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        return trimmed
+    }
+
+    /// API key akun aktor sudah terisi (isinya tidak
+    /// pernah ditampilkan di UI/chat/log).
+    func hasAPIKey(_ actor: Actor) -> Bool {
+        !(account(of: actor).apiKey ?? "")
+            .trimmingCharacters(in: .whitespaces)
+            .isEmpty
+    }
+
+    /// Siap relay API: key terisi dan base wajib https.
+    func apiReady(_ actor: Actor) -> Bool {
+        hasAPIKey(actor) &&
+            apiBase(of: actor).hasPrefix("https://")
+    }
+
+    /// Status siap aktor API pengganti login/parkir/
+    /// composer. Tidak pernah memuat isi API key.
+    func apiStatusText(_ actor: Actor) -> String {
+        let account = account(of: actor)
+        let key = (account.apiKey ?? "")
+            .trimmingCharacters(in: .whitespaces)
+        if key.isEmpty {
+            return "API key belum diisi · atur di Kru"
+        }
+        if !apiBase(of: actor).hasPrefix("https://") {
+            return "base URL API harus https:// · " +
+                "atur di Kru"
+        }
+        let model = (account.apiModel ?? "")
+            .trimmingCharacters(in: .whitespaces)
+        return "API siap · key terisi · model " +
+            (model.isEmpty ? "gpt-4o-mini" : model)
+    }
+
+    /// Simpan base URL/API key/model aktor format
+    /// OpenAI ke akunnya (agent di bawahnya ikut
+    /// memakai). Tersimpan di perangkat saja lewat
+    /// penyimpanan aktor yang sudah ada; key tidak
+    /// pernah masuk chat/log/status.
+    func setAPI(_ actor: Actor, base: String,
+                key: String, model: String) {
+        let targetId = account(of: actor).id
+        guard let i = actors.firstIndex(
+            where: { $0.id == targetId }) else { return }
+        var cleanBase = base
+            .trimmingCharacters(in: .whitespaces)
+        while cleanBase.hasSuffix("/") {
+            cleanBase.removeLast()
+        }
+        actors[i].service = "openai"
+        actors[i].apiBase = cleanBase.isEmpty
+            ? "https://api.openai.com/v1" : cleanBase
+        actors[i].apiKey = key
+            .trimmingCharacters(in: .whitespaces)
+        actors[i].apiModel = model
+            .trimmingCharacters(in: .whitespaces)
+        // Aktor API tidak parkir: buang sisa URL
+        // webview lama dan jendelanya bila sempat ada.
+        actors[i].parkedURL = nil
+        actors[i].lastURL = nil
+        webViews[actors[i].id] = nil
+        save()
+        // Status/titik online langsung mengikuti,
+        // tanpa menunggu putaran watchOnline.
+        for member in actors
+        where member.accountId == targetId ||
+            member.id == targetId {
+            webViews[member.id] = nil
+            health[member.id] = apiStatusText(member)
+            if apiReady(member) {
+                online.insert(member.name)
+            } else {
+                online.remove(member.name)
+            }
+        }
+        status = apiReady(actors[i])
+            ? "@\(actors[i].name) API siap — " +
+              "key tersimpan di perangkat ini."
+            : "@\(actors[i].name): " +
+              apiStatusText(actors[i]) + "."
+    }
+
     func serviceHost(_ actor: Actor) -> String {
         let account = actors.first {
             $0.id == actor.accountId } ?? actor
@@ -436,6 +563,14 @@ final class GroupStore: ObservableObject {
     }
 
     func webView(for actor: Actor) -> WKWebView {
+        // Aktor API tidak punya jendela: jangan pernah
+        // membuka muse.ai untuknya. Pemanggil UI sudah
+        // mengecualikannya; ini pengaman terakhir berupa
+        // webview kosong yang tidak dimuat apa pun dan
+        // tidak disimpan.
+        if isAPIActor(actor) {
+            return WKWebView(frame: .zero)
+        }
         if let existing = webViews[actor.id] { return existing }
         let account = actors.first { $0.id == actor.accountId }
             ?? actor
@@ -456,17 +591,26 @@ final class GroupStore: ObservableObject {
     }
 
     func addOpenAI() {
-        let n = actors.filter {
+        // OpenAI2/3 dst; nomor dinaikkan sampai nama
+        // belum dipakai (mis. sesudah aktor dihapus).
+        var n = actors.filter {
             $0.service == "openai" }.count + 1
+        while actors.contains(where: {
+            $0.name == "OpenAI\(n)" }) {
+            n += 1
+        }
         let id = "openai-" + slug("api\(n)")
         actors.append(Actor(
             id: id, name: "OpenAI\(n)",
             role: "Format OpenAI (API)",
             kind: "account", accountId: id,
+            job: Self.risetJob,
             service: "openai",
             apiBase: "https://api.openai.com/v1",
             apiModel: "gpt-4o-mini"))
         save()
+        status = "@OpenAI\(n) ditambah — isi API key " +
+            "lewat tombol Atur API di Kru."
     }
 
     func addAccount(name: String, role: String) {
@@ -491,6 +635,11 @@ final class GroupStore: ObservableObject {
     /// utama) ditolak.
     @discardableResult
     func park(_ actor: Actor) -> String {
+        if isAPIActor(actor) {
+            status = "@\(actor.name) aktor API: tidak " +
+                "perlu parkir. " + apiStatusText(actor) + "."
+            return status
+        }
         guard let url = webViews[actor.id]?.url,
               url.host == serviceHost(actor) else {
             status = "Buka dulu side chat khusus grup " +
@@ -523,6 +672,9 @@ final class GroupStore: ObservableObject {
     /// ketuk, tunggu URL berubah, lalu parkir di sana.
     func parkOrCreateSideChat(
         _ actor: Actor) async -> String {
+        // Aktor API tidak parkir dan tidak punya
+        // side chat: park() memberi pesannya.
+        if isAPIActor(actor) { return park(actor) }
         let first = park(actor)
         if isParkedNow(actor) { return first }
         guard let view = webViews[actor.id] else {
@@ -558,12 +710,14 @@ final class GroupStore: ObservableObject {
     }
 
     func isParkedNow(_ actor: Actor) -> Bool {
-        actors.first { $0.id == actor.id }?
+        if isAPIActor(actor) { return false }
+        return actors.first { $0.id == actor.id }?
             .parkedURL != nil
     }
 
     func isParked(_ actor: Actor) -> Bool {
-        actor.parkedURL != nil
+        if isAPIActor(actor) { return false }
+        return actor.parkedURL != nil
     }
 
     func jobText(_ actor: Actor) -> String {
@@ -769,7 +923,12 @@ final class GroupStore: ObservableObject {
     }
 
     /// Status siap per agent: login, parkir, composer.
+    /// Aktor API: kesiapan key/base/model saja.
     func refreshHealth(_ actor: Actor) async {
+        if isAPIActor(actor) {
+            health[actor.id] = apiStatusText(actor)
+            return
+        }
         guard let view = webViews[actor.id] else { return }
         _ = try? await view.evaluateJavaScript(
             Self.relayScript)
@@ -797,6 +956,12 @@ final class GroupStore: ObservableObject {
     /// Kalibrasi: deteksi composer, tombol kirim, dan
     /// baris balasan di halaman parkir agent ini.
     func calibrate(_ actor: Actor) async -> String {
+        if isAPIActor(actor) {
+            await refreshHealth(actor)
+            return "@\(actor.name) aktor API: tidak " +
+                "perlu kalibrasi/parkir. " +
+                apiStatusText(actor) + "."
+        }
         guard let view = webViews[actor.id] else {
             return "Jendela agent belum terbuka."
         }
@@ -838,6 +1003,9 @@ final class GroupStore: ObservableObject {
     /// Perbaiki agent: kembali ke parkir, muat ulang,
     /// kalibrasi, laporkan status siapnya.
     func fixAgent(_ actor: Actor) async -> String {
+        if isAPIActor(actor) {
+            return await calibrate(actor)
+        }
         if !isParkedNow(actor) {
             return await parkOrCreateSideChat(actor)
         }
@@ -1149,8 +1317,11 @@ final class GroupStore: ObservableObject {
                         (lastError[actor.name] ??
                          "balasan tidak terpanen") +
                         "). Buka tab Kru → @\(actor.name), " +
-                        "pastikan login dan chat grup terbuka, " +
-                        "lalu kirim lagi."),
+                        (isAPIActor(actor)
+                            ? "atur base URL/API key/model " +
+                              "lewat Atur API, lalu kirim lagi."
+                            : "pastikan login dan chat grup " +
+                              "terbuka, lalu kirim lagi.")),
                     topicId: topicId)
             }
             return
@@ -1188,44 +1359,89 @@ final class GroupStore: ObservableObject {
         }
     }
 
-    /// Aktor format OpenAI: POST chat/completions.
+    /// Aktor format OpenAI: POST {base}/chat/completions
+    /// dengan Bearer key akunnya (agent di bawah akun
+    /// OpenAI memakai key/base/model akun itu). Error
+    /// hanya menyebut status/penyebab umum — API key
+    /// dan isi respons error tidak pernah masuk
+    /// chat/log.
     private func openAIReply(_ actor: Actor,
                              _ text: String) async -> String? {
-        let base = actor.apiBase
-            ?? "https://api.openai.com/v1"
-        guard let key = actor.apiKey, !key.isEmpty,
-              let url = URL(string: base +
-                "/chat/completions") else {
+        let account = account(of: actor)
+        let key = (account.apiKey ?? "")
+            .trimmingCharacters(in: .whitespaces)
+        guard !key.isEmpty else {
             lastError[actor.name] =
                 "API key belum diisi di menu Kru"
             return nil
         }
+        let base = apiBase(of: actor)
+        guard base.hasPrefix("https://"),
+              let url = URL(string: base +
+                "/chat/completions") else {
+            lastError[actor.name] =
+                "base URL API harus https:// (atur di Kru)"
+            return nil
+        }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
+        req.timeoutInterval = 120
         req.setValue("Bearer " + key,
                      forHTTPHeaderField: "Authorization")
         req.setValue("application/json",
                      forHTTPHeaderField: "Content-Type")
+        let model = (account.apiModel ?? "")
+            .trimmingCharacters(in: .whitespaces)
         let body: [String: Any] = [
-            "model": actor.apiModel ?? "gpt-4o-mini",
+            "model": model.isEmpty
+                ? "gpt-4o-mini" : model,
             "messages": [["role": "user",
                           "content": text]]]
         req.httpBody = try? JSONSerialization
             .data(withJSONObject: body)
-        guard let (data, _) = try? await URLSession
-            .shared.data(for: req),
-              let obj = try? JSONSerialization
+        // Jangan teruskan pesan mentah koneksi yang bisa
+        // memuat URL/key; cukup penyebab umum.
+        guard let (data, response) = try? await URLSession
+            .shared.data(for: req) else {
+            lastError[actor.name] =
+                "API tidak menjawab (jaringan/timeout)"
+            return nil
+        }
+        if let http = response as? HTTPURLResponse,
+           !(200...299).contains(http.statusCode) {
+            lastError[actor.name] =
+                "API menjawab HTTP \(http.statusCode) " +
+                "(cek base URL/model/API key di Kru)"
+            return nil
+        }
+        guard let obj = try? JSONSerialization
                 .jsonObject(with: data) as? [String: Any],
               let choices = obj["choices"]
                 as? [[String: Any]],
               let msg = choices.first?["message"]
-                as? [String: Any],
-              let content = msg["content"] as? String
+                as? [String: Any]
         else {
             lastError[actor.name] = "API tidak menjawab"
             return nil
         }
-        return content
+        // content bisa string, atau array bagian teks.
+        let reply: String
+        if let content = msg["content"] as? String {
+            reply = content
+        } else if let parts = msg["content"]
+                    as? [[String: Any]] {
+            reply = parts.compactMap {
+                $0["text"] as? String
+            }.filter { !$0.isEmpty }
+                .joined(separator: "\n")
+        } else {
+            reply = ""
+        }
+        guard !reply.isEmpty else {
+            lastError[actor.name] = "API tidak menjawab"
+            return nil
+        }
+        return reply
     }
 
     private func isEmptyConfirmation(_ text: String) -> Bool {
@@ -1247,7 +1463,15 @@ final class GroupStore: ObservableObject {
         _ actor: Actor, _ text: String,
         attachment: RelayAttachment? = nil)
         async -> String? {
-        if actor.service == "openai" {
+        // Aktor format OpenAI (termasuk agent di bawah
+        // akun OpenAI): POST chat/completions, tanpa
+        // webview/parkir.
+        if isAPIActor(actor) {
+            if attachment != nil {
+                lastError[actor.name] =
+                    "lampiran belum didukung aktor API OpenAI"
+                return nil
+            }
             return await openAIReply(actor, text)
         }
         let view = webView(for: actor)
@@ -1820,6 +2044,17 @@ window.__mgInputValue = () =>
                       kind: "account",
                       accountId: "gemini",
                       job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "gemini"),
+                // Pengguna lama juga dapat aktor
+                // @OpenAI default, sama seperti
+                // pengguna baru.
+                Actor(id: "openai", name: "OpenAI",
+                      role: "Format OpenAI (API)",
+                      kind: "account",
+                      accountId: "openai",
+                      job: Self.risetJob,
+                      service: "openai",
+                      apiBase: "https://api.openai.com/v1",
+                      apiModel: "gpt-4o-mini"),
             ]
             for d in defaults + [Actor(
                 id: "copilot", name: "Copilot",
@@ -1853,6 +2088,35 @@ window.__mgInputValue = () =>
             where !actors.contains(where: {
                 $0.id == d.id }) {
                 actors.append(d)
+            }
+            // Aktor OpenAI tersimpan lama yang
+            // service/base/model-nya belum ada
+            // dilengkapi; key dan aktor tersimpan
+            // lain tidak diubah. Aktor API tidak
+            // parkir: sisa URL webview lama (mis.
+            // muse.ai) dibuang.
+            for i in actors.indices {
+                if actors[i].id == "openai",
+                   actors[i].service == nil {
+                    actors[i].service = "openai"
+                }
+                if actors[i].service == "openai" {
+                    if (actors[i].apiBase ?? "")
+                        .isEmpty {
+                        actors[i].apiBase =
+                            "https://api.openai.com/v1"
+                    }
+                    if (actors[i].apiModel ?? "")
+                        .isEmpty {
+                        actors[i].apiModel =
+                            "gpt-4o-mini"
+                    }
+                }
+            }
+            for i in actors.indices
+            where isAPIActor(actors[i]) {
+                actors[i].parkedURL = nil
+                actors[i].lastURL = nil
             }
         }
         if let data = defaults.data(forKey: "messages"),

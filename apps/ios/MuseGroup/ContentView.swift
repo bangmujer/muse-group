@@ -29,7 +29,11 @@ struct ContentView: View {
             // fokus/isi kolom relay gagal; opacity 0.01 di
             // lapisan atas membuatnya tetap dianggap tampil
             // tanpa terlihat mengganggu UI.
-            ForEach(store.actors) { actor in
+            // Aktor format OpenAI lewat API: tidak ada
+            // webview tersembunyi untuknya.
+            ForEach(store.actors.filter {
+                !store.isAPIActor($0)
+            }) { actor in
                 WebViewBox(view: store.webView(for: actor))
                     .frame(width: 390, height: 700)
                     .opacity(0.001)
@@ -507,6 +511,11 @@ struct ContentView: View {
     private func accountSummary(
         _ account: Actor) -> String {
         let list = agents(of: account)
+        if store.isAPIActor(account) {
+            return "\(account.role) · API · " +
+                store.apiStatusText(account) +
+                " · \(list.count) agent"
+        }
         let parked = list.filter {
             store.isParked($0)
         }.count
@@ -553,7 +562,15 @@ struct AddActorView: View {
                     }
                 }
                 Text(isAgent
-                    ? "Agent berbagi login akunnya, chatnya sendiri."
+                    ? (store.actors.first {
+                            $0.id == accountId
+                        }.map { store.isAPIActor($0) }
+                        == true
+                        ? "Agent di akun API memakai " +
+                          "base URL/API key/model akunnya; " +
+                          "tanpa login/parkir."
+                        : "Agent berbagi login akunnya, " +
+                          "chatnya sendiri.")
                     : "Pemilik akun login sendiri di jendelanya. " +
                       "Aplikasi tidak melihat password.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -612,6 +629,11 @@ struct GuideView: View {
         ("5. Keamanan", "Semua sesi akun tersimpan di perangkat " +
             "ini — perlakukan seperti perangkat bersama yang " +
             "dipercaya."),
+        ("6. Aktor API OpenAI", "@OpenAI (dan OpenAI2/3 dari " +
+            "Kru → + Tambah Aktor OpenAI) tidak login/parkir: " +
+            "isi base URL, API key, dan model lewat Atur API " +
+            "di tab Kru. Key tersimpan hanya di perangkat ini " +
+            "dan tidak dikirim ke chat grup."),
     ]
     var body: some View {
         NavigationStack {
@@ -663,6 +685,8 @@ struct TypingBubble: View {
 }
 
 /// Jendela muse.ai satu aktor + tombol parkir side chat.
+/// Aktor format OpenAI tidak punya jendela/parkir:
+/// sheet-nya adalah editor base URL/API key/model.
 struct ActorSheetView: View {
     @ObservedObject var store: GroupStore
     let actor: Actor
@@ -674,6 +698,11 @@ struct ActorSheetView: View {
         store.actors.first { $0.id == actor.id } ?? actor
     }
     var body: some View {
+        if store.isAPIActor(current) {
+            ApiEditView(store: store, actor: current) {
+                onClose()
+            }
+        } else {
         NavigationStack {
             WebViewBox(view: store.webView(for: actor))
                 .navigationTitle(actor.name)
@@ -723,6 +752,7 @@ struct ActorSheetView: View {
                     Text(parkMessage)
                 }
         }
+        }
     }
 }
 
@@ -736,6 +766,7 @@ struct AccountDetailView: View {
     @State private var showingAddAgent = false
     @State private var editingJob: Actor?
     @State private var editingDocs: Actor?
+    @State private var editingAPI: Actor?
     @State private var photoActor: Actor?
     @State private var photoItem: PhotosPickerItem?
     @State private var fixMessage = ""
@@ -757,9 +788,14 @@ struct AccountDetailView: View {
                                    spacing: 2) {
                                 Text("@\(account.name)")
                                     .bold()
-                                Text("\(account.role) · " +
-                                     "ketua akun · ketuk " +
-                                     "untuk buka jendela")
+                                Text(store.isAPIActor(account)
+                                     ? "\(account.role) · " +
+                                       "ketua akun · aktor " +
+                                       "API · ketuk untuk " +
+                                       "atur API"
+                                     : "\(account.role) · " +
+                                       "ketua akun · ketuk " +
+                                       "untuk buka jendela")
                                     .font(.caption)
                                     .foregroundStyle(
                                         .secondary)
@@ -769,6 +805,15 @@ struct AccountDetailView: View {
                                     .foregroundStyle(
                                         .secondary)
                                     .lineLimit(2)
+                                if store.isAPIActor(account) {
+                                    Text(store.health[
+                                            account.id] ??
+                                         store.apiStatusText(
+                                            account))
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(
+                                            .secondary)
+                                }
                             }
                         }
                     }
@@ -779,9 +824,26 @@ struct AccountDetailView: View {
                             Label("Atur job",
                                   systemImage: "briefcase")
                         }
-                        Text("Foto otomatis dimatikan")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                        if store.isAPIActor(account) {
+                            Button {
+                                editingAPI = account
+                            } label: {
+                                Label(
+                                    store.hasAPIKey(account)
+                                        ? "Atur API"
+                                        : "Atur API (key " +
+                                          "belum diisi)",
+                                    systemImage: "key.fill")
+                            }
+                            Text("API key tersimpan " +
+                                 "di perangkat ini")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("Foto otomatis dimatikan")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                 } header: {
                     Text("Akun")
@@ -810,10 +872,14 @@ struct AccountDetailView: View {
                                     Text("@\(agent.name)")
                                         .bold()
                                     Text("\(agent.role) · " +
-                                        (store.isParked(agent)
-                                            ? "parkir side " +
-                                              "chat ✓"
-                                            : "belum parkir ⚠️"))
+                                        (store.isAPIActor(agent)
+                                            ? "aktor API · " +
+                                              store.apiStatusText(
+                                                agent)
+                                            : store.isParked(agent)
+                                                ? "parkir side " +
+                                                  "chat ✓"
+                                                : "belum parkir ⚠️"))
                                         .font(.caption)
                                         .foregroundStyle(
                                             .secondary)
@@ -840,19 +906,33 @@ struct AccountDetailView: View {
                                             agent, $0)
                                     }))
                                     .labelsHidden()
-                                Button {
-                                    Task {
-                                        fixMessage =
-                                            await store
-                                                .fixAgent(agent)
-                                        showFixMessage = true
+                                if store.isAPIActor(agent) {
+                                    // Agent API: atur key
+                                    // akunnya, bukan
+                                    // perbaiki/parkir.
+                                    Button {
+                                        editingAPI = agent
+                                    } label: {
+                                        Image(systemName:
+                                            "key.fill")
+                                            .font(.title3)
                                     }
-                                } label: {
-                                    Image(systemName:
-                                        "wrench.and.screwdriver.circle")
-                                        .font(.title3)
+                                    .buttonStyle(.plain)
+                                } else {
+                                    Button {
+                                        Task {
+                                            fixMessage =
+                                                await store
+                                                    .fixAgent(agent)
+                                            showFixMessage = true
+                                        }
+                                    } label: {
+                                        Image(systemName:
+                                            "wrench.and.screwdriver.circle")
+                                            .font(.title3)
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                                 Button {
                                     photoActor = agent
                                 } label: {
@@ -965,6 +1045,11 @@ struct AccountDetailView: View {
                 editingDocs = nil
             }
         }
+        .sheet(item: $editingAPI) { actor in
+            ApiEditView(store: store, actor: actor) {
+                editingAPI = nil
+            }
+        }
         .photosPicker(
             isPresented: Binding(
                 get: { photoActor != nil },
@@ -1033,6 +1118,98 @@ struct JobEditView: View {
                     onClose()
                 }
                 .disabled(job.isEmpty)
+            }
+        }
+    }
+}
+
+/// Editor aktor format OpenAI: base URL, API key
+/// (SecureField, tersembunyi), dan model. Disimpan ke
+/// akun aktor di perangkat ini saja lewat setAPI;
+/// agent di bawah akun OpenAI mengedit key akunnya.
+/// Key tidak pernah masuk chat/log.
+struct ApiEditView: View {
+    @ObservedObject var store: GroupStore
+    let actor: Actor
+    let onClose: () -> Void
+    @State private var base = ""
+    @State private var key = ""
+    @State private var model = ""
+    private var account: Actor {
+        store.account(of: actor)
+    }
+    private var baseValid: Bool {
+        let trimmed = base.trimmingCharacters(
+            in: .whitespaces)
+        return trimmed.hasPrefix("https://") &&
+            URL(string: trimmed)?.host != nil
+    }
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Base URL (https://…)",
+                              text: $base)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(
+                            .never)
+                        .autocorrectionDisabled()
+                    SecureField("API key", text: $key)
+                        .textInputAutocapitalization(
+                            .never)
+                        .autocorrectionDisabled()
+                    TextField("Model", text: $model)
+                        .textInputAutocapitalization(
+                            .never)
+                        .autocorrectionDisabled()
+                    if !baseValid {
+                        Text("Base URL wajib https:// " +
+                             "(mis. " +
+                             "https://api.openai.com/v1).")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
+                    Text("Status tersimpan: " +
+                         store.apiStatusText(actor))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("API @\(account.name)")
+                } footer: {
+                    Text("POST {base}/chat/completions. " +
+                         "Base URL, API key, dan model " +
+                         "tersimpan hanya di perangkat " +
+                         "ini dan tidak dikirim ke chat " +
+                         "grup. Aktor API tidak login/" +
+                         "parkir." +
+                         (actor.id == account.id
+                            ? ""
+                            : " Key akun " +
+                              "@\(account.name) ini " +
+                              "dipakai juga oleh " +
+                              "@\(actor.name)."))
+                }
+            }
+            .navigationTitle("Atur API")
+            .onAppear {
+                let current = store.actors.first {
+                    $0.id == account.id
+                } ?? account
+                base = store.apiBase(of: actor)
+                key = current.apiKey ?? ""
+                let savedModel = (current.apiModel ?? "")
+                    .trimmingCharacters(in: .whitespaces)
+                model = savedModel.isEmpty
+                    ? "gpt-4o-mini" : savedModel
+            }
+            .toolbar {
+                Button("Batal") { onClose() }
+                Button("Simpan") {
+                    store.setAPI(actor, base: base,
+                                 key: key, model: model)
+                    onClose()
+                }
+                .disabled(!baseValid)
             }
         }
     }
@@ -2074,11 +2251,19 @@ struct PluginCatalogView: View {
                         Button {
                             selectedActor = actor
                         } label: {
-                            Label(
-                                "Buka jendela @\(actor.name) " +
-                                "(hubungkan konektor/izin)",
-                                systemImage:
-                                    "person.crop.circle")
+                            if store.isAPIActor(actor) {
+                                Label(
+                                    "Atur API @\(actor.name) " +
+                                    "(base URL/API key/model)",
+                                    systemImage: "key.fill")
+                            } else {
+                                Label(
+                                    "Buka jendela " +
+                                    "@\(actor.name) " +
+                                    "(hubungkan konektor/izin)",
+                                    systemImage:
+                                        "person.crop.circle")
+                            }
                         }
                     }
                     Text("Plugin/konektor aslinya milik " +
