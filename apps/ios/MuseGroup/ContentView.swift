@@ -883,6 +883,9 @@ struct AccountDetailView: View {
                             }
                         }
                     }
+                    Text("Muse Group versi 1.0.0")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                     Button {
                         showingAddAgent = true
                     } label: {
