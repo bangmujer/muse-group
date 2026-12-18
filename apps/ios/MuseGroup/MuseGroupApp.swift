@@ -20,6 +20,10 @@ struct Actor: Identifiable, Codable, Hashable {
     /// supaya relaunch tidak balik ke muse.ai root dan
     /// relay tidak nyasar ke chat utama.
     var lastURL: String? = nil
+    /// URL side chat khusus grup yang ditetapkan pengguna
+    /// sebagai parkir aktor ini. Relay hanya boleh kirim
+    /// ke URL ini — tidak pernah ke obrolan utama.
+    var parkedURL: String? = nil
 }
 
 struct Topic: Identifiable, Codable {
@@ -232,6 +236,37 @@ final class GroupStore: ObservableObject {
         save()
     }
 
+    /// Tetapkan halaman yang sedang terbuka di jendela
+    /// aktor sebagai parkir side chat-nya. Root muse.ai
+    /// (obrolan utama) ditolak.
+    func park(_ actor: Actor) {
+        guard let url = webViews[actor.id]?.url,
+              url.host == "muse.ai" else {
+            status = "Buka dulu side chat khusus grup " +
+                "untuk @\(actor.name)."
+            return
+        }
+        guard url.path != "/" && !url.path.isEmpty else {
+            status = "Ini masih obrolan utama. Buat/buka " +
+                "side chat khusus untuk @\(actor.name), " +
+                "lalu parkir di sana."
+            return
+        }
+        if let i = actors.firstIndex(
+            where: { $0.id == actor.id }) {
+            actors[i].parkedURL = url.absoluteString
+            actors[i].lastURL = url.absoluteString
+            save()
+            status = "@\(actor.name) terparkir di side " +
+                "chat grup. Relay tidak akan masuk " +
+                "obrolan utama."
+        }
+    }
+
+    func isParked(_ actor: Actor) -> Bool {
+        actor.parkedURL != nil
+    }
+
     func remove(_ actor: Actor) {
         actors.removeAll { $0.id == actor.id }
         webViews[actor.id] = nil
@@ -388,6 +423,25 @@ final class GroupStore: ObservableObject {
     private func relaySend(_ actor: Actor,
                            _ text: String) async -> String? {
         let view = webView(for: actor)
+        // Gerbang parkir: relay tidak pernah kirim ke
+        // obrolan utama. Tanpa parkir side chat, berhenti
+        // dengan instruksi; bila jendela sedang di tempat
+        // lain, kembali dulu ke URL parkirnya.
+        guard let parked = actor.parkedURL,
+              let parkedURL = URL(string: parked) else {
+            lastError[actor.name] =
+                "belum diparkir di side chat"
+            status = "@\(actor.name) belum diparkir. " +
+                "Buka tab Kru → @\(actor.name), buat/buka " +
+                "side chat khusus grup, lalu tap " +
+                "\"Parkir di chat ini\"."
+            return nil
+        }
+        if view.url?.absoluteString != parked {
+            view.load(URLRequest(url: parkedURL))
+            try? await Task.sleep(
+                nanoseconds: 2_500_000_000)
+        }
         // Suntik inti relay + tunggu kolom ketik siap.
         let relayJS = Self.relayScript
         var ready = false
