@@ -1635,6 +1635,12 @@ private fun loadActors(
         Actor("agent-qa", "QA", "Pengujian", "agent", "scout",
             job = "Pengujian: menguji, mencari bug, " +
                 "memverifikasi perbaikan."),
+        Actor("agent-reverse", "Reverse", "Reverse Engineering & Build",
+            "agent", "scout", job = "Reverse engineering IPA/APK/EXE/dylib iOS milik sendiri/izin pemilik: analisis struktur dan binary, patch/build ulang, jalankan build di GitHub Actions runner sampai artifact keluar."),
+        Actor("agent-akademik", "Akademik", "Perkuliahan & Skripsi",
+            "agent", "scout", job = "Perkuliahan: revisi skripsi, parafrase, sitasi, metodologi, analisis data, presentasi sidang. Membantu menulis/merevisi, bukan mengarang data."),
+        Actor("agent-travel", "Travel", "Tiket & Perjalanan",
+            "agent", "scout", job = "Tiket dan perjalanan: cari/bandingkan tiket pesawat/kereta/kapal, hotel, itinerary, siapkan pemesanan. Pembayaran akhir wajib izin pemilik."),
     )
 }
 

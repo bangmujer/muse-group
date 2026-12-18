@@ -149,6 +149,18 @@ final class GroupStore: ObservableObject {
         Actor(id: "agent-qa", name: "QA", role: "Pengujian",
               kind: "agent", accountId: "scout",
               persona: "Fokus menguji dan mencari bug."),
+        Actor(id: "agent-reverse", name: "Reverse",
+              role: "Reverse Engineering & Build", kind: "agent",
+              accountId: "scout",
+              persona: "Reverse engineering IPA/APK/EXE/dylib iOS milik sendiri/izin pemilik: analisis struktur dan binary, patch/build ulang, jalankan build di GitHub Actions runner sampai artifact keluar."),
+        Actor(id: "agent-akademik", name: "Akademik",
+              role: "Perkuliahan & Skripsi", kind: "agent",
+              accountId: "scout",
+              persona: "Perkuliahan: revisi skripsi, parafrase, sitasi, metodologi, analisis data, presentasi sidang. Membantu menulis/merevisi, bukan mengarang data."),
+        Actor(id: "agent-travel", name: "Travel",
+              role: "Tiket & Perjalanan", kind: "agent",
+              accountId: "scout",
+              persona: "Tiket dan perjalanan: cari/bandingkan tiket pesawat/kereta/kapal, hotel, itinerary, siapkan pemesanan. Pembayaran akhir wajib izin pemilik."),
     ]
     @Published var messages: [GroupMessage] = []
     @Published var status = ""
@@ -470,6 +482,12 @@ final class GroupStore: ObservableObject {
             return "Pengujian: menguji, mencari bug, " +
                 "dan memverifikasi perbaikan. Bukan " +
                 "memperbaiki kode sendiri."
+        case "Reverse":
+            return "Reverse engineering IPA/APK/EXE/dylib iOS milik sendiri/izin pemilik: analisis struktur dan binary, patch/build ulang, jalankan build di GitHub Actions runner sampai artifact keluar."
+        case "Akademik":
+            return "Perkuliahan: revisi skripsi, parafrase, sitasi, metodologi, analisis data, presentasi sidang. Membantu menulis/merevisi, bukan mengarang data."
+        case "Travel":
+            return "Tiket dan perjalanan: cari/bandingkan tiket pesawat/kereta/kapal, hotel, itinerary, siapkan pemesanan. Pembayaran akhir wajib izin pemilik."
         default:
             return actor.persona.isEmpty
                 ? actor.role : actor.persona
@@ -1556,6 +1574,27 @@ window.__mgInputValue = () =>
            let saved = try? JSONDecoder().decode(
                [Actor].self, from: data), !saved.isEmpty {
             actors = saved
+            // Agent bawaan baru (Reverse/Akademik/
+            // Travel) ditambahkan ke pengguna lama.
+            let defaults: [Actor] = [
+                Actor(id: "agent-reverse",
+                      name: "Reverse",
+                      role: "Reverse Engineering & Build",
+                      kind: "agent", accountId: "scout"),
+                Actor(id: "agent-akademik",
+                      name: "Akademik",
+                      role: "Perkuliahan & Skripsi",
+                      kind: "agent", accountId: "scout"),
+                Actor(id: "agent-travel",
+                      name: "Travel",
+                      role: "Tiket & Perjalanan",
+                      kind: "agent", accountId: "scout"),
+            ]
+            for d in defaults
+            where !actors.contains(where: {
+                $0.id == d.id }) {
+                actors.append(d)
+            }
         }
         if let data = defaults.data(forKey: "messages"),
            let saved = try? JSONDecoder().decode(
