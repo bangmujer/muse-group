@@ -15,7 +15,12 @@ dan dikejar di tiga platform lain pada tahap yang sama.
 | Kru hierarkis akun → agent | ✓ | ✓ | ✓ | ✓ | |
 | Job per agent + minta bantuan @nama | ✓ | ✓ | ✓ | ✓ | |
 | Foto agent manual | ✓ | ✓ | ✓ | ✓ | |
-| Foto akun mengikuti avatar Muse otomatis | ✓ | △ | △ | △ | Android/desktop: foto akun diatur manual/di jendela akun; scrape avatar otomatis belum sekuat iOS |
+| Foto akun mengikuti avatar Muse otomatis | dimatikan | △ | △ | △ | Bang Mujer mematikan foto otomatis Scout di iOS (2026-12-18); foto agent manual tetap ada |
+| Agent default 11: Arsitek, Engineer, QA, Reverse, Akademik, Travel, Bisnis, Konten, Data, Keuangan, Sehat | ✓ | ✓ | ✓ | ✓ | Pengguna lama dapat lewat merge default yang hilang |
+| Sakelar hidup/mati per agent | ✓ | ✓ | ✓ | ✓ | Agent mati tidak dibangunkan @all/@nama, termasuk peserta diskusi |
+| Dokumen per agent skill.md/task.md/agents.md | ✓ | ✓ | ✓ | ✓ | Editor di tab Kru; isi disisipkan ke prompt relay agent itu |
+| Jembatan @Gemini (akun Google khusus) | ✓ | ✓ | ✓ | ✓ | Webview gemini.google.com sesi terpisah, parkir percakapan khusus; login bisa ditolak Google, relay belum teruji live di semua platform |
+| Versi aplikasi 1.0.0 + rilis GitHub otomatis | ✓ | ✓ | ✓ | ✓ | Release `v1.0.<run>` berisi IPA/APK/DMG/EXE |
 | Kartu izin sekali/selamanya/tolak + cabut | ✓ | ✓ | ✓ | ✓ | |
 | Katalog plugin + tombol perintah | ✓ | ✓ | ✓ | ✓ | Plugin asli milik akun Muse |
 | Kirim foto/video/semua file | ✓ | ✓ | ✓ | ✓ | Thumbnail video desktop/Android terbatas |
@@ -35,9 +40,10 @@ dan dikejar di tiga platform lain pada tahap yang sama.
 
 ## Verifikasi
 
-Build GitHub Actions saat ini ditolak sebelum job mulai karena
-billing/spending limit akun, jadi paritas di atas adalah paritas
-kode ter-push, belum bukti build hijau per platform. Begitu
-billing beres, satu run terbaru (run lama otomatis dibatalkan
-oleh concurrency) harus membuktikan DMG/EXE/IPA/APK hijau;
-error kompilasi per platform diperbaiki lalu push ulang.
+Repo dibuat publik (2026-12-18) sehingga Actions jalan lagi;
+rilis pertama v1.0.52 hijau semua platform. Baris agent
+default/sakelar/dokumen/@Gemini untuk Android + Windows +
+macOS disiapkan lokal sesudah rilis itu dan baru terbukti
+setelah push + run berikutnya hijau (run lama otomatis
+dibatalkan oleh concurrency); error kompilasi per platform
+diperbaiki lalu push ulang.

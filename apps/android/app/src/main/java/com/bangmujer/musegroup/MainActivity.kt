@@ -62,7 +62,9 @@ import kotlin.coroutines.resume
  * parkir side chat, kartu izin, katalog plugin, Markdown,
  * estimasi token, job+foto agent, peserta diskusi,
  * autocomplete @mention, hapus pilih-banyak, reaksi,
- * balas kutip, keputusan jadi tugas, lampiran, notifikasi.
+ * balas kutip, keputusan jadi tugas, lampiran, notifikasi,
+ * @Gemini, sakelar hidup/mati agent, dokumen
+ * skill.md/task.md/agents.md per agent.
  * Padanan audio senyap iOS: foreground service saat relay.
  */
 data class Actor(
@@ -71,6 +73,14 @@ data class Actor(
     val persona: String = "", var job: String = "",
     var parkedUrl: String? = null, var photoUri: String? = null,
     var health: String = "",
+    // Sakelar hidup/mati agent; data lama tanpa field = true.
+    var enabled: Boolean = true,
+    // Dokumen Markdown per agent, disisipkan ke prompt relay.
+    var skillMD: String? = null, var taskMD: String? = null,
+    var agentsMD: String? = null,
+    // Layanan aktor: "muse" (bawaan/null) atau "gemini".
+    var service: String? = null,
+    var lastUrl: String? = null,
 )
 data class GroupMessage(
     val from: String, val text: String, val at: Long = System.currentTimeMillis(),
@@ -125,7 +135,7 @@ class MainActivity : ComponentActivity() {
 
 @SuppressLint("SetJavaScriptEnabled")
 fun makeWebView(context: Context, profile: String,
-                url: String?): WebView {
+                url: String): WebView {
     val view = WebView(context)
     runCatching {
         val storeClass = Class.forName("androidx.webkit.ProfileStore")
@@ -140,8 +150,44 @@ fun makeWebView(context: Context, profile: String,
     view.settings.domStorageEnabled = true
     CookieManager.getInstance().setAcceptCookie(true)
     view.webViewClient = WebViewClient()
-    view.loadUrl(url ?: "https://muse.ai/")
+    view.loadUrl(url)
     return view
+}
+
+/** Host layanan aktor: agent mengikuti akunnya, jadi agent
+ * di bawah @Gemini membuka gemini.google.com, bukan Muse. */
+fun serviceHost(actor: Actor, actors: List<Actor>): String {
+    val account = actors.firstOrNull { it.id == actor.accountId }
+        ?: actor
+    return if (account.service == "gemini")
+        "gemini.google.com" else "muse.ai"
+}
+fun serviceHome(actor: Actor, actors: List<Actor>): String =
+    "https://" + serviceHost(actor, actors) + "/"
+
+/** parkedUrl/lastUrl hanya diterima bila host-nya sesuai
+ * layanan aktor; URL layanan lain diabaikan. */
+fun validServiceUrl(url: String?, host: String): String? =
+    url?.takeIf { Uri.parse(it).host == host }
+
+/** Dokumen skill/task/agents agent untuk prompt relay,
+ * format persis iOS; kosong semua = string kosong. */
+fun docsText(actor: Actor): String {
+    var out = ""
+    actor.skillMD?.takeIf { it.isNotEmpty() }?.let {
+        out += "SKILL.md kamu (ikuti persis):\n" + it + "\n"
+    }
+    actor.taskMD?.takeIf { it.isNotEmpty() }?.let {
+        out += "TASK.md kamu (tugas berjalan):\n" + it + "\n"
+    }
+    actor.agentsMD?.takeIf { it.isNotEmpty() }?.let {
+        out += "AGENTS.md kamu (aturan kerja):\n" + it + "\n"
+    }
+    if (out.isNotEmpty()) out +=
+        "Kerjakan sesuai dokumen di atas; " +
+        "jangan bertanya ulang hal yang sudah " +
+        "tertulis di sana.\n"
+    return out
 }
 
 /** evaluateJavascript mengembalikan JSON-encoded string. */
@@ -207,7 +253,12 @@ fun MuseGroupApp() {
     val scope = rememberCoroutineScope()
 
     fun webView(actor: Actor): WebView = webViews.getOrPut(actor.id) {
-        makeWebView(context, "mg-" + actor.accountId, actor.parkedUrl)
+        val host = serviceHost(actor, actors)
+        val start = validServiceUrl(actor.parkedUrl, host)
+            ?: validServiceUrl(actor.lastUrl, host)
+            ?: serviceHome(actor, actors)
+        // Profil terpisah per akun, termasuk @Gemini.
+        makeWebView(context, "mg-" + actor.accountId, start)
     }
     fun save() {
         prefs.edit()
@@ -218,7 +269,13 @@ fun MuseGroupApp() {
                     .put("accountId", a.accountId)
                     .put("persona", a.persona).put("job", a.job)
                     .put("parkedUrl", a.parkedUrl ?: JSONObject.NULL)
-                    .put("photoUri", a.photoUri ?: JSONObject.NULL)) }
+                    .put("photoUri", a.photoUri ?: JSONObject.NULL)
+                    .put("enabled", a.enabled)
+                    .put("skillMD", a.skillMD ?: JSONObject.NULL)
+                    .put("taskMD", a.taskMD ?: JSONObject.NULL)
+                    .put("agentsMD", a.agentsMD ?: JSONObject.NULL)
+                    .put("service", a.service ?: JSONObject.NULL)
+                    .put("lastUrl", a.lastUrl ?: JSONObject.NULL)) }
             }.toString())
             .putString("messages", messagesJson(messages.takeLast(500)))
             .putString("topics", JSONArray().apply {
@@ -259,8 +316,11 @@ fun MuseGroupApp() {
     }
     fun targets(text: String): List<Actor> {
         val topic = currentTopic()
+        // Agent mati tidak dibangunkan @all/@semua/@nama,
+        // termasuk sebagai peserta diskusi (persis iOS).
+        val alive = actors.filter { it.enabled }
         val pool = if (topic != null && topic.participantIds.isNotEmpty())
-            actors.filter { it.id in topic.participantIds } else actors
+            alive.filter { it.id in topic.participantIds } else alive
         val lower = " " + text.lowercase() + " "
         if ("@all" in lower || "@semua" in lower) {
             val withAgents = pool.filter { it.kind == "agent" }
@@ -281,7 +341,8 @@ fun MuseGroupApp() {
     }
     suspend fun relaySend(actor: Actor, text: String,
                           attach: Attachment?): String {
-        val parked = actor.parkedUrl
+        val parked = validServiceUrl(actor.parkedUrl,
+            serviceHost(actor, actors))
             ?: throw Exception("belum diparkir di side chat")
         val path = Uri.parse(parked).path ?: "/"
         if (path == "/" || path.isEmpty())
@@ -371,7 +432,8 @@ fun MuseGroupApp() {
             (if (mine.isEmpty()) "" else
                 " Pemilik sudah mengizinkan SELAMANYA: " +
                     mine.joinToString("; ") { it.what }) +
-            "\nJawab HANYA sebagai ${actor.name}.\n"
+            "\n" + docsText(actor) +
+            "Jawab HANYA sebagai ${actor.name}.\n"
         val topic = currentTopic()
         val relay = persona +
             (if (topic != null) "[Diskusi: ${topic.title}]\n" else "") +
@@ -409,7 +471,7 @@ fun MuseGroupApp() {
         if (hop >= 6 || (words.size in 1..4 &&
                 words.all { it in okWords })) return
         actors.filter {
-            it.id != actor.id &&
+            it.id != actor.id && it.enabled &&
             "@" + it.name.lowercase() in reply.lowercase()
         }.forEach { target ->
             delay(1500)
@@ -845,7 +907,9 @@ fun MuseGroupApp() {
                                         onPark = {
                                             scope.launch {
                                                 parkActor(account,
-                                                    webView(account)) {
+                                                    webView(account),
+                                                    serviceHost(account,
+                                                        actors)) {
                                                     status = it
                                                     actors =
                                                         actors.toList()
@@ -856,7 +920,9 @@ fun MuseGroupApp() {
                                         onFix = {
                                             scope.launch {
                                                 fixActor(account,
-                                                    webView(account)) {
+                                                    webView(account),
+                                                    serviceHost(account,
+                                                        actors)) {
                                                     status = it
                                                     actors =
                                                         actors.toList()
@@ -877,7 +943,13 @@ fun MuseGroupApp() {
                                                 verticalArrangement =
                                                     Arrangement
                                                         .spacedBy(8.dp)) {
-                                                ActorRow(agent, null, null)
+                                                ActorRow(agent, null, null,
+                                                    onEnabled = { on ->
+                                                        agent.enabled = on
+                                                        actors =
+                                                            actors.toList()
+                                                        save()
+                                                    })
                                                 ActorButtons(agent,
                                                     onOpen = {
                                                         selected = agent
@@ -886,8 +958,10 @@ fun MuseGroupApp() {
                                                         scope.launch {
                                                             parkActor(
                                                                 agent,
-                                                                webView(
-                                                                    agent)) {
+                                                                webView(agent),
+                                                                serviceHost(
+                                                                    agent,
+                                                                    actors)) {
                                                                 status = it
                                                                 actors =
                                                                     actors
@@ -900,8 +974,10 @@ fun MuseGroupApp() {
                                                         scope.launch {
                                                             fixActor(
                                                                 agent,
-                                                                webView(
-                                                                    agent)) {
+                                                                webView(agent),
+                                                                serviceHost(
+                                                                    agent,
+                                                                    actors)) {
                                                                 status = it
                                                                 actors =
                                                                     actors
@@ -920,6 +996,21 @@ fun MuseGroupApp() {
                                                         photoActor = agent
                                                         photoLauncher
                                                             .launch("image/*")
+                                                    },
+                                                    onDocs = { skill, task,
+                                                               docs ->
+                                                        agent.skillMD =
+                                                            skill.ifEmpty {
+                                                                null }
+                                                        agent.taskMD =
+                                                            task.ifEmpty {
+                                                                null }
+                                                        agent.agentsMD =
+                                                            docs.ifEmpty {
+                                                                null }
+                                                        actors =
+                                                            actors.toList()
+                                                        save()
                                                     })
                                             }
                                         }
@@ -1078,7 +1169,8 @@ fun MuseGroupApp() {
                         style = MaterialTheme.typography.bodySmall)
                     Button(onClick = {
                         scope.launch {
-                            parkActor(actor, webView(actor)) {
+                            parkActor(actor, webView(actor),
+                                serviceHost(actor, actors)) {
                                 status = it
                                 actors = actors.toList(); save()
                             }
@@ -1138,11 +1230,13 @@ fun MuseGroupApp() {
     }
 }
 
-suspend fun parkActor(actor: Actor, view: WebView,
+suspend fun parkActor(actor: Actor, view: WebView, host: String,
                       report: (String) -> Unit) {
     val url = view.url ?: ""
     val uri = Uri.parse(url)
-    if (uri.host != "muse.ai" || uri.path == "/" ||
+    // Gerbang parkir mengikuti layanan aktor: @Gemini hanya
+    // gemini.google.com, akun Muse hanya muse.ai.
+    if (uri.host != host || uri.path == "/" ||
             uri.path.isNullOrEmpty()) {
         report("Belum bisa parkir: halaman ini masih obrolan " +
             "utama. Buat/buka side chat khusus @${actor.name}, " +
@@ -1150,13 +1244,14 @@ suspend fun parkActor(actor: Actor, view: WebView,
         return
     }
     actor.parkedUrl = url
+    actor.lastUrl = url
     actor.health = "login ✓ · parkir ✓ · composer diperiksa saat relay"
     report("@${actor.name} terparkir di side chat grup ✓")
 }
 
-suspend fun fixActor(actor: Actor, view: WebView,
+suspend fun fixActor(actor: Actor, view: WebView, host: String,
                      report: (String) -> Unit) {
-    val parked = actor.parkedUrl
+    val parked = validServiceUrl(actor.parkedUrl, host)
     if (parked == null) {
         report("Belum parkir — buka jendela @${actor.name}, " +
             "buat side chat khusus grup, lalu Parkir.")
@@ -1200,11 +1295,12 @@ fun ActorAvatar(actor: Actor?) {
 }
 
 @Composable
-fun ActorRow(actor: Actor, agentCount: Int?, parkedCount: Int?) {
+fun ActorRow(actor: Actor, agentCount: Int?, parkedCount: Int?,
+             onEnabled: ((Boolean) -> Unit)? = null) {
     Row(verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         ActorAvatar(actor)
-        Column {
+        Column(Modifier.weight(1f)) {
             Text("@${actor.name}", fontWeight = FontWeight.Bold)
             Text(actor.role + " · " +
                 if (actor.kind == "agent")
@@ -1223,6 +1319,9 @@ fun ActorRow(actor: Actor, agentCount: Int?, parkedCount: Int?) {
                 Text("Status siap: ${actor.health}",
                     style = MaterialTheme.typography.bodySmall)
         }
+        if (onEnabled != null)
+            Switch(checked = actor.enabled,
+                onCheckedChange = onEnabled)
     }
 }
 
@@ -1230,8 +1329,10 @@ fun ActorRow(actor: Actor, agentCount: Int?, parkedCount: Int?) {
 fun ActorButtons(actor: Actor, onOpen: () -> Unit,
                  onPark: () -> Unit, onFix: () -> Unit,
                  onJob: (String) -> Unit,
-                 onPhoto: (() -> Unit)?) {
+                 onPhoto: (() -> Unit)?,
+                 onDocs: ((String, String, String) -> Unit)? = null) {
     var editingJob by remember { mutableStateOf(false) }
+    var editingDocs by remember { mutableStateOf(false) }
     Row(Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         OutlinedButton(onClick = onOpen) { Text("Buka jendela") }
@@ -1241,9 +1342,14 @@ fun ActorButtons(actor: Actor, onOpen: () -> Unit,
             Text("Perbaiki / Kalibrasi") }
         OutlinedButton(onClick = { editingJob = true }) {
             Text("Atur job") }
+        if (onDocs != null)
+            OutlinedButton(onClick = { editingDocs = true }) {
+                Text("Dokumen") }
         if (onPhoto != null)
             OutlinedButton(onClick = onPhoto) { Text("Foto") }
-        else Text("Foto mengikuti akun Muse",
+        else Text(if (actor.service == "gemini")
+            "Foto mengikuti akun Gemini"
+            else "Foto mengikuti akun Muse",
             style = MaterialTheme.typography.bodySmall,
             modifier = Modifier.padding(top = 12.dp))
     }
@@ -1268,6 +1374,71 @@ fun ActorButtons(actor: Actor, onOpen: () -> Unit,
             },
             dismissButton = {
                 TextButton(onClick = { editingJob = false }) {
+                    Text("Batal") }
+            })
+    }
+    if (editingDocs && onDocs != null) {
+        var docTab by remember { mutableStateOf(0) }
+        var skill by remember {
+            mutableStateOf(actor.skillMD ?: "") }
+        var task by remember {
+            mutableStateOf(actor.taskMD ?: "") }
+        var agents by remember {
+            mutableStateOf(actor.agentsMD ?: "") }
+        AlertDialog(onDismissRequest = { editingDocs = false },
+            title = { Text("Dokumen @${actor.name}") },
+            text = {
+                Column(verticalArrangement =
+                    Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.horizontalScroll(
+                        rememberScrollState()),
+                        horizontalArrangement =
+                            Arrangement.spacedBy(6.dp)) {
+                        listOf("skill.md", "task.md", "agents.md")
+                            .forEachIndexed { index, label ->
+                                FilterChip(
+                                    selected = docTab == index,
+                                    onClick = { docTab = index },
+                                    label = { Text(label) })
+                            }
+                    }
+                    OutlinedTextField(
+                        value = when (docTab) {
+                            0 -> skill
+                            1 -> task
+                            else -> agents
+                        },
+                        onValueChange = { value ->
+                            when (docTab) {
+                                0 -> skill = value
+                                1 -> task = value
+                                else -> agents = value
+                            }
+                        },
+                        label = {
+                            Text(when (docTab) {
+                                0 -> "skill.md"
+                                1 -> "task.md"
+                                else -> "agents.md"
+                            })
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                            .height(200.dp))
+                    Text("Isi dokumen ini disisipkan ke " +
+                        "setiap pesan relay @${actor.name} " +
+                        "supaya dia bekerja sesuai skill " +
+                        "tanpa bertanya ulang.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDocs?.invoke(skill, task, agents)
+                    editingDocs = false
+                }) { Text("Simpan") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingDocs = false }) {
                     Text("Batal") }
             })
     }
@@ -1605,22 +1776,9 @@ fun parseMessages(raw: String?): List<GroupMessage> {
     }.getOrDefault(emptyList())
 }
 
-private fun loadActors(
-    prefs: android.content.SharedPreferences): List<Actor> {
-    val raw = prefs.getString("actors", null)
-    if (raw != null) runCatching {
-        val array = JSONArray(raw)
-        return List(array.length()) { i ->
-            val o = array.getJSONObject(i)
-            Actor(o.getString("id"), o.getString("name"),
-                o.getString("role"), o.getString("kind"),
-                o.getString("accountId"), o.optString("persona"),
-                o.optString("job"),
-                o.optString("parkedUrl").ifEmpty { null },
-                o.optString("photoUri").ifEmpty { null })
-        }
-    }
-    return listOf(
+private fun defaultActors(): List<Actor> = listOf(
+        Actor("gemini", "Gemini", "Google Gemini", "account",
+            "gemini", service = "gemini"),
         Actor("scout", "Scout", "Koordinator", "account", "scout",
             job = "Koordinator grup: membagi tugas, merangkum " +
                 "hasil, memastikan keputusan akhir jelas."),
@@ -1652,6 +1810,61 @@ private fun loadActors(
         Actor("agent-sehat", "Sehat", "Kesehatan & Kebugaran",
             "agent", "scout", job = "Sehat: jadwal olahraga, pola makan, pengingat obat. Bukan pengganti dokter."),
     )
+
+private fun loadActors(
+    prefs: android.content.SharedPreferences): List<Actor> {
+    val raw = prefs.getString("actors", null)
+    if (raw != null) {
+        val saved = runCatching {
+            val array = JSONArray(raw)
+            List(array.length()) { i ->
+                val o = array.getJSONObject(i)
+                Actor(o.getString("id"), o.getString("name"),
+                    o.getString("role"), o.getString("kind"),
+                    o.getString("accountId"),
+                    o.optString("persona"),
+                    o.optString("job"),
+                    o.optString("parkedUrl").ifEmpty { null },
+                    o.optString("photoUri").ifEmpty { null },
+                    // Field baru opsional: data lama tetap
+                    // terbaca, enabled bawaan true.
+                    enabled = o.optBoolean("enabled", true),
+                    skillMD = o.optString("skillMD")
+                        .ifEmpty { null },
+                    taskMD = o.optString("taskMD")
+                        .ifEmpty { null },
+                    agentsMD = o.optString("agentsMD")
+                        .ifEmpty { null },
+                    service = o.optString("service")
+                        .ifEmpty { null },
+                    lastUrl = o.optString("lastUrl")
+                        .ifEmpty { o.optString("lastURL") }
+                        .ifEmpty { null })
+            }
+        }.getOrNull()
+        if (saved != null && saved.isNotEmpty()) {
+            val merged = saved.toMutableList()
+            // Pengguna lama: aktor bawaan yang hilang
+            // (@Gemini, Reverse/Akademik/Travel/Bisnis/dll)
+            // ditambahkan, seperti migrasi iOS.
+            defaultActors().forEach { d ->
+                if (merged.none { it.id == d.id }) merged.add(d)
+            }
+            merged.forEach { a ->
+                if (a.id == "gemini" && a.service == null)
+                    a.service = "gemini"
+            }
+            // URL parkir/terakhir dari layanan lain
+            // tidak diterima untuk aktor ini.
+            merged.forEach { a ->
+                val host = serviceHost(a, merged)
+                a.parkedUrl = validServiceUrl(a.parkedUrl, host)
+                a.lastUrl = validServiceUrl(a.lastUrl, host)
+            }
+            return merged
+        }
+    }
+    return defaultActors()
 }
 
 private fun loadMessages(

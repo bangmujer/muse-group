@@ -24,6 +24,10 @@ table{border-collapse:collapse}th,td{border:1px solid #8886;padding:6px}
 .dot.on{background:#22c55e}
 small{opacity:.75}
 .permit{border:1px solid #f59e0b}
+#docsModal{position:fixed;inset:0;background:#0008;display:flex;align-items:center;justify-content:center;z-index:10}
+#docsModal[hidden]{display:none}
+#docsCard{background:Canvas;color:CanvasText;border-radius:16px;padding:16px;width:min(680px,92vw);max-height:90vh;display:flex;flex-direction:column;gap:10px}
+#docsText{width:100%;box-sizing:border-box;font-family:ui-monospace,monospace}
 </style></head><body>
 <aside>
 <h1>Muse Group</h1>
@@ -43,17 +47,27 @@ small{opacity:.75}
 <button id="send" class="primary">Kirim</button>
 </div></footer>
 </main>
+<div id="docsModal" hidden><div id="docsCard">
+<div class="row"><b id="docsTitle">Dokumen</b><span class="grow"></span><button id="docsCancel">Batal</button><button id="docsSave" class="primary">Simpan</button></div>
+<div class="row"><button data-doctab="skillMD">skill.md</button><button data-doctab="taskMD">task.md</button><button data-doctab="agentsMD">agents.md</button></div>
+<textarea id="docsText" rows="16" placeholder="Tulis/tempel Markdown di sini…"></textarea>
+<small>Isi dokumen ini disisipkan ke setiap pesan relay agent ini supaya dia bekerja sesuai skill/task/aturan tanpa bertanya ulang.</small>
+</div></div>
 <script>
 const invoke=window.__TAURI__.core.invoke;
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
-let actors=load("actors",null)||[
+const geminiDefault={id:"gemini",name:"Gemini",role:"Google Gemini",kind:"account",accountId:"gemini",persona:"",job:"Google Gemini",service:"gemini",enabled:true,skillMD:"",taskMD:"",agentsMD:""};
+let actors=load("actors",null)||[geminiDefault,
  {id:"scout",name:"Scout",role:"Koordinator",kind:"account",accountId:"scout",persona:"",job:"Koordinator grup: membagi tugas, merangkum hasil, memastikan keputusan akhir jelas."},
  {id:"agent-arsitek",name:"Arsitek",role:"Desain & arsitektur",kind:"agent",accountId:"scout",persona:"",job:"Desain & arsitektur: rancangan dan keputusan desain. Bukan menulis kode produksi."},
  {id:"agent-engineer",name:"Engineer",role:"Implementasi",kind:"agent",accountId:"scout",persona:"",job:"Implementasi: menulis dan memperbaiki kode sesuai rancangan."},
  {id:"agent-qa",name:"QA",role:"Pengujian",kind:"agent",accountId:"scout",persona:"",job:"Pengujian: menguji, mencari bug, memverifikasi perbaikan."},{id:"agent-reverse",name:"Reverse",role:"Reverse Engineering & Build",kind:"agent",accountId:"scout",persona:"",job:"Reverse engineering IPA/APK/EXE/dylib iOS milik sendiri/izin pemilik: analisis struktur dan binary, patch/build ulang, jalankan build di GitHub Actions runner sampai artifact keluar."},{id:"agent-akademik",name:"Akademik",role:"Perkuliahan & Skripsi",kind:"agent",accountId:"scout",persona:"",job:"Perkuliahan: revisi skripsi, parafrase, sitasi, metodologi, analisis data, presentasi sidang. Membantu menulis/merevisi, bukan mengarang data."},{id:"agent-travel",name:"Travel",role:"Tiket & Perjalanan",kind:"agent",accountId:"scout",persona:"",job:"Tiket dan perjalanan: cari/bandingkan tiket pesawat/kereta/kapal, hotel, itinerary, siapkan pemesanan. Pembayaran akhir wajib izin pemilik."},{id:"agent-bisnis",name:"Bisnis",role:"Bisnis & Usaha",kind:"agent",accountId:"scout",persona:"",job:"Bisnis: ide usaha, hitung modal/harga/keuntungan, strategi jualan, proposal."},{id:"agent-konten",name:"Konten",role:"Konten & Media Sosial",kind:"agent",accountId:"scout",persona:"",job:"Konten: script video, caption, ide konten, jadwal posting, thumbnail."},{id:"agent-data",name:"Data",role:"Data & Statistik",kind:"agent",accountId:"scout",persona:"",job:"Data: olah spreadsheet/CSV, grafik, ringkasan angka, statistik."},{id:"agent-keuangan",name:"Keuangan",role:"Keuangan Pribadi",kind:"agent",accountId:"scout",persona:"",job:"Keuangan: catat pengeluaran, anggaran, pengingat tagihan."},{id:"agent-sehat",name:"Sehat",role:"Kesehatan & Kebugaran",kind:"agent",accountId:"scout",persona:"",job:"Sehat: jadwal olahraga, pola makan, pengingat obat. Bukan pengganti dokter."}];
-for(const d of [{id:"agent-bisnis",name:"Bisnis",role:"Bisnis & Usaha",kind:"agent",accountId:"scout",persona:"",job:"Bisnis: ide usaha, hitung modal/harga/keuntungan, strategi jualan, proposal."},{id:"agent-konten",name:"Konten",role:"Konten & Media Sosial",kind:"agent",accountId:"scout",persona:"",job:"Konten: script video, caption, ide konten, jadwal posting, thumbnail."},{id:"agent-data",name:"Data",role:"Data & Statistik",kind:"agent",accountId:"scout",persona:"",job:"Data: olah spreadsheet/CSV, grafik, ringkasan angka, statistik."},{id:"agent-keuangan",name:"Keuangan",role:"Keuangan Pribadi",kind:"agent",accountId:"scout",persona:"",job:"Keuangan: catat pengeluaran, anggaran, pengingat tagihan."},{id:"agent-sehat",name:"Sehat",role:"Kesehatan & Kebugaran",kind:"agent",accountId:"scout",persona:"",job:"Sehat: jadwal olahraga, pola makan, pengingat obat. Bukan pengganti dokter."},{id:"agent-reverse",name:"Reverse",role:"Reverse Engineering & Build",kind:"agent",accountId:"scout",persona:"",job:"Reverse engineering IPA/APK/EXE/dylib iOS milik sendiri/izin pemilik: analisis struktur dan binary, patch/build ulang, jalankan build di GitHub Actions runner sampai artifact keluar."},{id:"agent-akademik",name:"Akademik",role:"Perkuliahan & Skripsi",kind:"agent",accountId:"scout",persona:"",job:"Perkuliahan: revisi skripsi, parafrase, sitasi, metodologi, analisis data, presentasi sidang. Membantu menulis/merevisi, bukan mengarang data."},{id:"agent-travel",name:"Travel",role:"Tiket & Perjalanan",kind:"agent",accountId:"scout",persona:"",job:"Tiket dan perjalanan: cari/bandingkan tiket pesawat/kereta/kapal, hotel, itinerary, siapkan pemesanan. Pembayaran akhir wajib izin pemilik."}]) if(!actors.some(a=>a.id===d.id)) actors.push(d);
+for(const d of [geminiDefault,{id:"agent-bisnis",name:"Bisnis",role:"Bisnis & Usaha",kind:"agent",accountId:"scout",persona:"",job:"Bisnis: ide usaha, hitung modal/harga/keuntungan, strategi jualan, proposal."},{id:"agent-konten",name:"Konten",role:"Konten & Media Sosial",kind:"agent",accountId:"scout",persona:"",job:"Konten: script video, caption, ide konten, jadwal posting, thumbnail."},{id:"agent-data",name:"Data",role:"Data & Statistik",kind:"agent",accountId:"scout",persona:"",job:"Data: olah spreadsheet/CSV, grafik, ringkasan angka, statistik."},{id:"agent-keuangan",name:"Keuangan",role:"Keuangan Pribadi",kind:"agent",accountId:"scout",persona:"",job:"Keuangan: catat pengeluaran, anggaran, pengingat tagihan."},{id:"agent-sehat",name:"Sehat",role:"Kesehatan & Kebugaran",kind:"agent",accountId:"scout",persona:"",job:"Sehat: jadwal olahraga, pola makan, pengingat obat. Bukan pengganti dokter."},{id:"agent-reverse",name:"Reverse",role:"Reverse Engineering & Build",kind:"agent",accountId:"scout",persona:"",job:"Reverse engineering IPA/APK/EXE/dylib iOS milik sendiri/izin pemilik: analisis struktur dan binary, patch/build ulang, jalankan build di GitHub Actions runner sampai artifact keluar."},{id:"agent-akademik",name:"Akademik",role:"Perkuliahan & Skripsi",kind:"agent",accountId:"scout",persona:"",job:"Perkuliahan: revisi skripsi, parafrase, sitasi, metodologi, analisis data, presentasi sidang. Membantu menulis/merevisi, bukan mengarang data."},{id:"agent-travel",name:"Travel",role:"Tiket & Perjalanan",kind:"agent",accountId:"scout",persona:"",job:"Tiket dan perjalanan: cari/bandingkan tiket pesawat/kereta/kapal, hotel, itinerary, siapkan pemesanan. Pembayaran akhir wajib izin pemilik."}]) if(!actors.some(a=>a.id===d.id)) actors.push(d);
+{const g=actors.find(a=>a.id==="gemini");if(g&&!g.service)g.service="gemini"}
+// Data lama: enabled kosong = hidup; dokumen kosong = "".
+for(const a of actors){if(a.enabled==null)a.enabled=true;a.skillMD??="";a.taskMD??="";a.agentsMD??=""}
 let messages=load("messages",[]),topics=load("topics",[]),tasks=load("tasks",[]);
 let notes=localStorage.getItem("notes")||"Aturan grup:\n- @nama/@all membangunkan agent.\n";
 let permits=load("permits",[]),grants=load("grants",[]);
@@ -86,11 +100,27 @@ function md(text){const lines=String(text).split("\n");let h="",i=0;
   }else if(tr){h+="<p>"+inlineMd(lines[i])+"</p>";i++;}else i++;}
  return h;}
 const actorByName=n=>actors.find(a=>a.name===n);
+// Layanan aktor mengikuti akunnya: "gemini" atau "muse" (bawaan).
+const serviceOf=a=>{const acc=actors.find(x=>x.id===a.accountId)||a;return acc.service==="gemini"?"gemini":"muse"};
+const serviceHost=a=>serviceOf(a)==="gemini"?"gemini.google.com":"muse.ai";
+// lastUrl/parkedUrl hanya diterima bila host sesuai service.
+const hostOk=(a,url)=>{try{return !!url&&new URL(url).hostname===serviceHost(a)}catch{return false}};
+const parkedOk=a=>hostOk(a,a.parkedUrl)?a.parkedUrl:null;
+const startUrl=a=>parkedOk(a)||(hostOk(a,a.lastUrl)?a.lastUrl:null);
+const openActor=a=>invoke("open_actor",{actorId:a.id,accountId:a.accountId,title:a.name,url:startUrl(a),service:serviceOf(a)});
+function docsText(a){let out="";
+ if(a.skillMD)out+="SKILL.md kamu (ikuti persis):\n"+a.skillMD+"\n";
+ if(a.taskMD)out+="TASK.md kamu (tugas berjalan):\n"+a.taskMD+"\n";
+ if(a.agentsMD)out+="AGENTS.md kamu (aturan kerja):\n"+a.agentsMD+"\n";
+ if(out)out+="Kerjakan sesuai dokumen di atas; jangan bertanya ulang hal yang sudah tertulis di sana.\n";
+ return out}
 function avatar(a){if(!a)return"";return a.photo?'<img class="avatar" src="'+a.photo+'">':'<span class="avatar" style="display:inline-flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#6366f1,#06b6d4);color:#fff;font-weight:700">'+esc(a.name[0])+"</span>"}
 function currentMessages(){return topicId?(topics.find(t=>t.id===topicId)?.messages||[]):messages}
 function append(m){if(topicId){const t=topics.find(x=>x.id===topicId);if(t)t.messages.push(m)}else messages.push(m);save();render()}
 function targets(text){const topic=topics.find(t=>t.id===topicId);
- const pool=topic&&topic.participantIds?.length?actors.filter(a=>topic.participantIds.includes(a.id)):actors;
+ const participants=topic?.participantIds||[];
+ const alive=actors.filter(a=>a.enabled!==false);
+ const pool=participants.length?alive.filter(a=>participants.includes(a.id)):alive;
  const lower=" "+text.toLowerCase()+" ";
  if(/@(all|semua)\b/.test(lower)){const w=new Set(pool.filter(a=>a.kind==="agent").map(a=>a.accountId));
   return pool.filter(a=>a.kind==="agent"||!w.has(a.accountId))}
@@ -102,19 +132,20 @@ const emptyConf=t=>{const ok=new Set(["siap","oke","ok","hadir","aman","masuk","
 function jobText(a){return a.job||a.persona||a.role}
 async function deliver(actor,from,text,hop,attach){
  $("status").textContent="Mengantar ke "+actor.name+"…";
- if(!actor.parkedUrl){append({from:actor.name,text:"⚠️ Tidak ada balasan (belum diparkir di side chat). Buka tab Kru → @"+actor.name+", parkir di side chat khusus grup, lalu kirim lagi.",at:Date.now()});return}
+ const parked=parkedOk(actor);
+ if(!parked){append({from:actor.name,text:"⚠️ Tidak ada balasan (belum diparkir di side chat). Buka tab Kru → @"+actor.name+", parkir di side chat khusus grup, lalu kirim lagi.",at:Date.now()});return}
  const roster=actors.filter(a=>a.id!==actor.id).map(a=>"@"+a.name+" ("+a.role+")").join(", ");
  const mine=grants.filter(g=>g.actorId===actor.id);
  const persona='Kamu adalah '+(actor.kind==="agent"?"agent ":"")+'"'+actor.name+'" ('+actor.role+") di grup Muse Group.\nJOB KAMU: "+jobText(actor)+
  "\nATURAN KERJA: Kerjakan HANYA sesuai job kamu. Di luar job atau belum bisa, jelaskan kendala lalu minta bantuan @nama agent tepat. Anggota lain: "+roster+
  ".\nATURAN IZIN BERBAGI: sebelum membagikan memory/file/info pribadi pemilik akunmu, tulis [IZIN: <apa>] lalu berhenti menunggu keputusan."+
  (mine.length?" Pemilik sudah mengizinkan SELAMANYA: "+mine.map(g=>g.what).join("; "):"")+
- "\nJawab HANYA sebagai "+actor.name+".\n";
+ "\n"+docsText(actor)+"Jawab HANYA sebagai "+actor.name+".\n";
  const topic=topics.find(t=>t.id===topicId);
  let reply="";
  try{reply=await invoke("relay_send",{actorId:actor.id,accountId:actor.accountId,title:actor.name,
   text:persona+(topic?"[Diskusi: "+topic.title+"]\n":"")+"[Muse Group — dari "+from+"] "+text+"\nBalas di grup; sebut @nama bila perlu.",
-  parkedUrl:actor.parkedUrl,attachment:attach||null});}
+  parkedUrl:parked,service:serviceOf(actor),attachment:attach||null});}
  catch(e){append({from:actor.name,text:"⚠️ Tidak ada balasan ("+e+"). Buka tab Kru → @"+actor.name+", pastikan login dan parkir side chat, lalu kirim lagi.",at:Date.now()});return}
  if(!reply)return;
  append({from:actor.name,text:reply,at:Date.now()});
@@ -123,7 +154,7 @@ async function deliver(actor,from,text,hop,attach){
  if(ask){const req={id:Date.now()+"-"+Math.random(),actorId:actor.id,actorName:actor.name,what:ask[1].trim(),topicId,decision:null};
   permits.push(req);append({from:actor.name,text:"Minta izin membagikan ke grup: "+req.what,at:Date.now(),permissionId:req.id});save();return}
  if(hop>=6||emptyConf(reply))return;
- for(const t of actors.filter(a=>a.id!==actor.id&&reply.toLowerCase().includes("@"+a.name.toLowerCase()))){
+ for(const t of actors.filter(a=>a.id!==actor.id&&a.enabled!==false&&reply.toLowerCase().includes("@"+a.name.toLowerCase()))){
   await new Promise(r=>setTimeout(r,1500));await deliver(t,actor.name,reply,hop+1,null)}
 }
 async function sendText(text,attach){
@@ -237,10 +268,10 @@ function render(){
   feed.innerHTML="<h2>Akun & Agent</h2>"+accounts.map(acc=>{
    const agents=actors.filter(a=>a.kind==="agent"&&a.accountId===acc.id);
    return '<div class="card"><div class="row">'+avatar(acc)+"<b>@"+esc(acc.name)+"</b><small>"+esc(acc.role)+" · ketua akun · "+
-    agents.length+" agent · parkir "+agents.filter(a=>a.parkedUrl).length+"/"+agents.length+"</small></div>"+
+    agents.length+" agent · parkir "+agents.filter(a=>parkedOk(a)).length+"/"+agents.length+"</small></div>"+
     "<div><small>Job: "+esc(jobText(acc))+"</small></div>"+actorButtons(acc)+
     agents.map(a=>'<div class="card"><div class="row">'+avatar(a)+"<b>@"+esc(a.name)+"</b><small>"+esc(a.role)+" · "+
-     (a.parkedUrl?"parkir side chat ✓":"belum parkir ⚠️")+"</small></div><div><small>Job: "+esc(jobText(a))+"</small></div>"+
+     (parkedOk(a)?"parkir side chat ✓":"belum parkir ⚠️")+(a.enabled===false?" · mati":"")+"</small></div><div><small>Job: "+esc(jobText(a))+"</small></div>"+
      "<div><small>Status siap: "+esc(a.health||"belum diperiksa")+"</small></div>"+actorButtons(a)+"</div>").join("")+
     '<button data-addagent="'+acc.id+'">+ Tambah agent di akun ini</button></div>'}).join("")+
    '<button id="addAccount" class="primary">+ Tambah Akun</button>'+
@@ -257,7 +288,7 @@ function render(){
    PLUGINS.map(([name,detail,cmds])=>'<div class="card"><b>'+esc(name)+"</b><div><small>"+esc(detail)+"</small></div>"+
     cmds.map(c=>'<button data-plugin="'+esc(c)+'">'+esc(c)+"</button> ").join("")+"</div>").join("");
   $("pluginOpen").onclick=()=>{const a=actors.find(x=>x.id===$("pluginActor").value);
-   invoke("open_actor",{actorId:a.id,accountId:a.accountId,title:a.name,url:a.parkedUrl||null})};
+   openActor(a)};
   document.querySelectorAll("[data-plugin]").forEach(b=>b.onclick=()=>{const a=actors.find(x=>x.id===$("pluginActor").value);
    tab="Chat";topicId=null;render();sendText("@"+a.name+" "+b.dataset.plugin+".",null)});
  }else if(tab==="Catatan"){
@@ -280,25 +311,31 @@ function actorButtons(a){
  '<button data-park="'+a.id+'">Parkir di chat ini</button>'+
  '<button data-fix="'+a.id+'">Perbaiki / Kalibrasi</button>'+
  '<button data-job="'+a.id+'">Atur job</button>'+
+ (a.kind==="agent"?'<label class="chip"><input type="checkbox" data-enabled="'+a.id+'" '+(a.enabled!==false?"checked":"")+'> Hidup</label>'+
+ '<button data-docs="'+a.id+'">Dokumen'+((a.skillMD||a.taskMD||a.agentsMD)?" ✓":"")+"</button>":"")+
  (a.kind==="agent"?'<label class="chip">Foto <input type="file" accept="image/*" data-photo="'+a.id+'" hidden></label>':
-  "<small>Foto mengikuti akun Muse (atur di jendela akun)</small>")+"</div>"}
+  "<small>Foto mengikuti akun layanannya (atur di jendela akun)</small>")+"</div>"}
 function bindActorButtons(){
  const find=id=>actors.find(a=>a.id===id);
- document.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>{const a=find(b.dataset.open);
-  invoke("open_actor",{actorId:a.id,accountId:a.accountId,title:a.name,url:a.parkedUrl||null})});
+ document.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>openActor(find(b.dataset.open)));
  document.querySelectorAll("[data-park]").forEach(b=>b.onclick=async()=>{const a=find(b.dataset.park);
-  const url=await invoke("actor_url",{actorId:a.id,accountId:a.accountId,title:a.name});
-  try{const u=new URL(url);if(u.hostname!=="muse.ai"||u.pathname==="/"){
+  const url=await invoke("actor_url",{actorId:a.id,accountId:a.accountId,title:a.name,service:serviceOf(a)});
+  try{const u=new URL(url);if(u.hostname!==serviceHost(a)){
+   alert("Belum bisa parkir: jendela ini bukan di "+serviceHost(a)+". Buka jendela @"+a.name+", login, buka side chat khusus grup, lalu Parkir lagi.");return}
+   if(u.pathname==="/"){
    alert("Belum bisa parkir: halaman ini masih obrolan utama. Buat/buka side chat khusus @"+a.name+", lalu Parkir lagi.");return}
-   a.parkedUrl=url;a.health="login ✓ · parkir ✓ · composer diperiksa saat relay";save();render();
+   a.parkedUrl=url;a.lastUrl=url;a.health="login ✓ · parkir ✓ · composer diperiksa saat relay";save();render();
    alert("@"+a.name+" terparkir di side chat grup ✓")}catch{alert("URL jendela belum terbaca: "+url)}});
  document.querySelectorAll("[data-fix]").forEach(b=>b.onclick=async()=>{const a=find(b.dataset.fix);
-  await invoke("open_actor",{actorId:a.id,accountId:a.accountId,title:a.name,url:a.parkedUrl||null});
-  a.health=a.parkedUrl?"login ✓ · parkir ✓ · kalibrasi: jendela parkir dibuka":"belum parkir — parkir dulu di side chat";
+  await openActor(a);
+  a.health=parkedOk(a)?"login ✓ · parkir ✓ · kalibrasi: jendela parkir dibuka":"belum parkir — parkir dulu di side chat";
   save();render();alert("Perbaiki @"+a.name+": "+a.health)});
  document.querySelectorAll("[data-job]").forEach(b=>b.onclick=()=>{const a=find(b.dataset.job);
   const job=prompt("Job @"+a.name+" (agent hanya bekerja sesuai job; di luar job wajib minta bantuan @nama):",jobText(a));
   if(job){a.job=job;save();render()}});
+ document.querySelectorAll("[data-enabled]").forEach(c=>c.onchange=()=>{const a=find(c.dataset.enabled);
+  a.enabled=c.checked;save();render()});
+ document.querySelectorAll("[data-docs]").forEach(b=>b.onclick=()=>openDocs(find(b.dataset.docs)));
  document.querySelectorAll("[data-photo]").forEach(inp=>inp.onchange=()=>{const a=find(inp.dataset.photo);
   const file=inp.files[0];if(!file)return;const r=new FileReader();
   r.onload=()=>{a.photo=r.result;save();render()};r.readAsDataURL(file)});
@@ -308,7 +345,7 @@ function addActor(kind,accountId){
  const role=prompt("Peran:","Anggota")||"Anggota";
  const job=prompt("Job description:","")||role;
  const id=(kind==="agent"?"agent-":"")+name.toLowerCase().replace(/[^a-z0-9]+/g,"-")+"-"+Date.now().toString(36);
- actors.push({id,name,role,kind,accountId:kind==="agent"?accountId:id,persona:"",job});save();render()}
+ actors.push({id,name,role,kind,accountId:kind==="agent"?accountId:id,persona:"",job,enabled:true,skillMD:"",taskMD:"",agentsMD:"",...(kind==="account"?{service:"muse"}:{})});save();render()}
 function editParticipants(topic){
  const names=actors.map(a=>(topic.participantIds?.includes(a.id)?"✓ ":"")+"@"+a.name).join("\n");
  const input=prompt("Peserta forum (tulis nama dipisah koma, kosong=semua):\n"+names,
@@ -317,6 +354,22 @@ function editParticipants(topic){
  topic.participantIds=input.split(",").map(s=>s.trim().replace(/^@/,"").toLowerCase())
   .map(n=>actors.find(a=>a.name.toLowerCase()===n)?.id).filter(Boolean);
  save();render()}
+let docsActor=null,docsTab="skillMD",docsDraft={skillMD:"",taskMD:"",agentsMD:""};
+function showDocsTab(){document.querySelectorAll("[data-doctab]").forEach(b=>b.className=b.dataset.doctab===docsTab?"primary":"");
+ $("docsText").value=docsDraft[docsTab]||""}
+function openDocs(a){if(!a)return;docsActor=a;docsTab="skillMD";
+ docsDraft={skillMD:a.skillMD||"",taskMD:a.taskMD||"",agentsMD:a.agentsMD||""};
+ $("docsTitle").textContent="Dokumen @"+a.name;
+ $("docsModal").hidden=false;showDocsTab();$("docsText").focus()}
+function closeDocs(){docsActor=null;$("docsModal").hidden=true}
+document.querySelectorAll("[data-doctab]").forEach(b=>b.onclick=()=>{
+ docsDraft[docsTab]=$("docsText").value;docsTab=b.dataset.doctab;showDocsTab();$("docsText").focus()});
+$("docsCancel").onclick=closeDocs;
+$("docsModal").addEventListener("click",e=>{if(e.target===$("docsModal"))closeDocs()});
+$("docsText").addEventListener("keydown",e=>{if(e.key==="Escape")closeDocs()});
+$("docsSave").onclick=()=>{if(!docsActor)return;docsDraft[docsTab]=$("docsText").value;
+ docsActor.skillMD=docsDraft.skillMD;docsActor.taskMD=docsDraft.taskMD;docsActor.agentsMD=docsDraft.agentsMD;
+ save();closeDocs();render()};
 $("composer").addEventListener("input",()=>{
  const token=$("composer").value.split(" ").at(-1);
  if(!token.startsWith("@")){$("mention").innerHTML="";return}
@@ -324,7 +377,7 @@ $("composer").addEventListener("input",()=>{
  const topic=topics.find(t=>t.id===topicId);
  const pool=topic&&topic.participantIds?.length?actors.filter(a=>topic.participantIds.includes(a.id)):actors;
  $("mention").innerHTML=pool.filter(a=>a.name.toLowerCase().startsWith(q))
-  .map(a=>'<button class="chip" data-mention="'+esc(a.name)+'">'+avatar(a)+" @"+esc(a.name)+" · "+esc(a.role)+"</button>").join("")+
+  .map(a=>'<button class="chip" data-mention="'+esc(a.name)+'">'+avatar(a)+" @"+esc(a.name)+" · "+esc(a.role)+(a.enabled===false?" · mati":"")+"</button>").join("")+
   ("all".startsWith(q)?' <button class="chip" data-mention="all">@all — semua</button>':"");
  document.querySelectorAll("[data-mention]").forEach(b=>b.onclick=()=>{
   const parts=$("composer").value.split(" ");parts.pop();
