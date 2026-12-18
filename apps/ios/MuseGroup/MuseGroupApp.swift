@@ -150,6 +150,10 @@ final class GroupStore: ObservableObject {
               role: "Google Gemini", kind: "account",
               accountId: "gemini",
               job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "gemini"),
+        Actor(id: "doubao", name: "Doubao",
+              role: "Doubao AI", kind: "account",
+              accountId: "doubao",
+              job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "doubao"),
         Actor(id: "scout", name: "Scout", role: "Koordinator",
               kind: "account", accountId: "scout"),
         Actor(id: "agent-arsitek", name: "Arsitek",
@@ -381,8 +385,11 @@ final class GroupStore: ObservableObject {
     func serviceHost(_ actor: Actor) -> String {
         let account = actors.first {
             $0.id == actor.accountId } ?? actor
-        return account.service == "gemini"
-            ? "gemini.google.com" : "muse.ai"
+        switch account.service {
+        case "gemini": return "gemini.google.com"
+        case "doubao": return "www.doubao.com"
+        default: return "muse.ai"
+        }
     }
     func serviceHome(_ actor: Actor) -> String {
         "https://" + serviceHost(actor) + "/"
@@ -1717,7 +1724,11 @@ window.__mgInputValue = () =>
                       accountId: "gemini",
                       job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "gemini"),
             ]
-            for d in defaults
+            for d in defaults + [Actor(
+                id: "doubao", name: "Doubao",
+                role: "Doubao AI", kind: "account",
+                accountId: "doubao",
+                job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "doubao")]
             where !actors.contains(where: {
                 $0.id == d.id }) {
                 actors.append(d)
