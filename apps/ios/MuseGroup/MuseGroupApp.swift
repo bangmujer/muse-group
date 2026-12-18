@@ -154,6 +154,18 @@ final class GroupStore: ObservableObject {
               role: "Doubao AI", kind: "account",
               accountId: "doubao",
               job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "doubao"),
+        Actor(id: "deepseek", name: "DeepSeek",
+              role: "DeepSeek AI", kind: "account",
+              accountId: "deepseek",
+              job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "deepseek"),
+        Actor(id: "kimi", name: "Kimi",
+              role: "Kimi AI", kind: "account",
+              accountId: "kimi",
+              job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "kimi"),
+        Actor(id: "qwen", name: "Qwen",
+              role: "Qwen AI", kind: "account",
+              accountId: "qwen",
+              job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "qwen"),
         Actor(id: "scout", name: "Scout", role: "Koordinator",
               kind: "account", accountId: "scout"),
         Actor(id: "agent-arsitek", name: "Arsitek",
@@ -388,6 +400,9 @@ final class GroupStore: ObservableObject {
         switch account.service {
         case "gemini": return "gemini.google.com"
         case "doubao": return "www.doubao.com"
+        case "deepseek": return "chat.deepseek.com"
+        case "kimi": return "www.kimi.com"
+        case "qwen": return "chat.qwen.ai"
         default: return "muse.ai"
         }
     }
@@ -1725,6 +1740,18 @@ window.__mgInputValue = () =>
                       job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "gemini"),
             ]
             for d in defaults + [Actor(
+                id: "deepseek", name: "DeepSeek",
+                role: "DeepSeek AI", kind: "account",
+                accountId: "deepseek",
+                job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "deepseek"), Actor(
+                id: "kimi", name: "Kimi",
+                role: "Kimi AI", kind: "account",
+                accountId: "kimi",
+                job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "kimi"), Actor(
+                id: "qwen", name: "Qwen",
+                role: "Qwen AI", kind: "account",
+                accountId: "qwen",
+                job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "qwen"), Actor(
                 id: "doubao", name: "Doubao",
                 role: "Doubao AI", kind: "account",
                 accountId: "doubao",
