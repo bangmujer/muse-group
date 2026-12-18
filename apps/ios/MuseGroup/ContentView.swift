@@ -160,7 +160,10 @@ struct ContentView: View {
                                 Text("\(actor.role) · " +
                                     (actor.kind == "agent"
                                         ? "agent 1 akun"
-                                        : "akun Muse"))
+                                        : "akun Muse") +
+                                    (store.isParked(actor)
+                                        ? " · parkir side chat ✓"
+                                        : " · belum parkir ⚠️"))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                 }
@@ -201,6 +204,37 @@ struct ContentView: View {
                     .navigationTitle(actor.name)
                     .toolbar {
                         Button("Tutup") { selectedActor = nil }
+                    }
+                    .safeAreaInset(edge: .bottom) {
+                        VStack(spacing: 6) {
+                            Text(store.isParked(actor)
+                                ? "Terparkir di side chat " +
+                                  "grup ✓ — relay hanya " +
+                                  "kirim ke chat ini."
+                                : "Belum parkir: buat/buka " +
+                                  "side chat khusus grup " +
+                                  "di atas, lalu parkir. " +
+                                  "Relay tidak akan masuk " +
+                                  "obrolan utama.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(
+                                    .center)
+                            Button {
+                                store.park(actor)
+                            } label: {
+                                Label(
+                                    "Parkir di chat ini",
+                                    systemImage:
+                                        "pin.fill")
+                                    .frame(
+                                        maxWidth: .infinity)
+                            }
+                            .buttonStyle(
+                                .borderedProminent)
+                        }
+                        .padding(12)
+                        .background(.ultraThinMaterial)
                     }
             }
         }
@@ -329,10 +363,16 @@ struct GuideView: View {
             "khusus grup."),
         ("2. Satu akun banyak agent", "+ Tambah Agent (1 akun): " +
             "nama, peran, persona. Contoh @Arsitek, @Engineer, @QA."),
-        ("3. Chat grup", "@nama membangunkan satu akun/agent, " +
+        ("3. Parkir tiap agent", "Tiap agent wajib parkir " +
+            "di side chat-nya sendiri, bukan obrolan utama. " +
+            "Tab Kru → agent → buat/buka side chat khusus " +
+            "grup → tap Parkir di chat ini. Relay hanya " +
+            "kirim ke URL parkir itu dan menolak obrolan " +
+            "utama."),
+        ("4. Chat grup", "@nama membangunkan satu akun/agent, " +
             "@all semua. Balasan yang men-@ anggota lain " +
             "diteruskan router anti-loop."),
-        ("4. Keamanan", "Semua sesi akun tersimpan di perangkat " +
+        ("5. Keamanan", "Semua sesi akun tersimpan di perangkat " +
             "ini — perlakukan seperti perangkat bersama yang " +
             "dipercaya."),
     ]
