@@ -151,28 +151,42 @@ struct ContentView: View {
 
             NavigationStack {
                 List {
-                    ForEach(store.actors) { actor in
-                        Button { selectedActor = actor } label: {
+                    ForEach(store.actors.filter {
+                        $0.kind == "account"
+                    }) { account in
+                        NavigationLink {
+                            AccountDetailView(
+                                store: store,
+                                accountId: account.id)
+                        } label: {
                             HStack(spacing: 12) {
-                                avatar(actor.name)
-                                VStack(alignment: .leading) {
-                                Text("@\(actor.name)").bold()
-                                Text("\(actor.role) · " +
-                                    (actor.kind == "agent"
-                                        ? "agent 1 akun"
-                                        : "akun Muse") +
-                                    (store.isParked(actor)
-                                        ? " · parkir side chat ✓"
-                                        : " · belum parkir ⚠️"))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                avatar(account.name)
+                                VStack(alignment: .leading,
+                                       spacing: 2) {
+                                    Text("@\(account.name)")
+                                        .bold()
+                                    Text(accountSummary(
+                                        account))
+                                        .font(.caption)
+                                        .foregroundStyle(
+                                            .secondary)
+                                    if !agents(of: account)
+                                        .isEmpty {
+                                        Text(agents(of: account)
+                                            .map {
+                                                "@\($0.name)"
+                                            }
+                                            .joined(
+                                                separator:
+                                                    " · "))
+                                            .font(.caption2)
+                                            .foregroundStyle(
+                                                .secondary)
+                                            .lineLimit(1)
+                                    }
                                 }
                             }
-                        }
-                        .swipeActions {
-                            Button("Hapus", role: .destructive) {
-                                store.remove(actor)
-                            }
+                            .padding(.vertical, 4)
                         }
                     }
                 }
@@ -199,43 +213,8 @@ struct ContentView: View {
             }
         }
         .sheet(item: $selectedActor) { actor in
-            NavigationStack {
-                WebViewBox(view: store.webView(for: actor))
-                    .navigationTitle(actor.name)
-                    .toolbar {
-                        Button("Tutup") { selectedActor = nil }
-                    }
-                    .safeAreaInset(edge: .bottom) {
-                        VStack(spacing: 6) {
-                            Text(store.isParked(actor)
-                                ? "Terparkir di side chat " +
-                                  "grup ✓ — relay hanya " +
-                                  "kirim ke chat ini."
-                                : "Belum parkir: buat/buka " +
-                                  "side chat khusus grup " +
-                                  "di atas, lalu parkir. " +
-                                  "Relay tidak akan masuk " +
-                                  "obrolan utama.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(
-                                    .center)
-                            Button {
-                                store.park(actor)
-                            } label: {
-                                Label(
-                                    "Parkir di chat ini",
-                                    systemImage:
-                                        "pin.fill")
-                                    .frame(
-                                        maxWidth: .infinity)
-                            }
-                            .buttonStyle(
-                                .borderedProminent)
-                        }
-                        .padding(12)
-                        .background(.ultraThinMaterial)
-                    }
+            ActorSheetView(store: store, actor: actor) {
+                selectedActor = nil
             }
         }
         .sheet(isPresented: $showingGuide) {
@@ -276,6 +255,27 @@ struct ContentView: View {
         }
     }
 
+    private func agents(of account: Actor) -> [Actor] {
+        store.actors.filter {
+            $0.kind == "agent" &&
+            $0.accountId == account.id
+        }
+    }
+
+    private func accountSummary(
+        _ account: Actor) -> String {
+        let list = agents(of: account)
+        let parked = list.filter {
+            store.isParked($0)
+        }.count
+        var text = "\(account.role) · akun Muse · " +
+            "\(list.count) agent"
+        if !list.isEmpty {
+            text += " · parkir \(parked)/\(list.count)"
+        }
+        return text
+    }
+
     /// Markdown dasar: blok kode, judul, tebal/miring via
     /// AttributedString, tabel ditampilkan monospace bergaris.
     @ViewBuilder
@@ -299,6 +299,7 @@ struct AddActorView: View {
     let title: String
     let isAgent: Bool
     @ObservedObject var store: GroupStore
+    var presetAccountId: String = ""
     let onClose: () -> Void
     @State private var name = ""
     @State private var role = ""
@@ -327,6 +328,11 @@ struct AddActorView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             .navigationTitle(title)
+            .onAppear {
+                if accountId.isEmpty {
+                    accountId = presetAccountId
+                }
+            }
             .toolbar {
                 Button("Batal") { onClose() }
                 Button("Tambah") {
@@ -421,6 +427,192 @@ struct TypingBubble: View {
                     phase = (phase + 1) % 3
                 }
             }
+        }
+    }
+}
+
+/// Jendela muse.ai satu aktor + tombol parkir side chat.
+struct ActorSheetView: View {
+    @ObservedObject var store: GroupStore
+    let actor: Actor
+    let onClose: () -> Void
+    var body: some View {
+        NavigationStack {
+            WebViewBox(view: store.webView(for: actor))
+                .navigationTitle(actor.name)
+                .toolbar {
+                    Button("Tutup") { onClose() }
+                }
+                .safeAreaInset(edge: .bottom) {
+                    VStack(spacing: 6) {
+                        Text(store.isParked(actor)
+                            ? "Terparkir di side chat " +
+                              "grup ✓ — relay hanya " +
+                              "kirim ke chat ini."
+                            : "Belum parkir: buat/buka " +
+                              "side chat khusus grup " +
+                              "di atas, lalu parkir. " +
+                              "Relay tidak akan masuk " +
+                              "obrolan utama.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        Button {
+                            store.park(actor)
+                        } label: {
+                            Label("Parkir di chat ini",
+                                  systemImage: "pin.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .padding(12)
+                    .background(.ultraThinMaterial)
+                }
+        }
+    }
+}
+
+/// Detail satu akun: ketua/koordinator di atas, semua
+/// agent milik akun itu di bawahnya. Ketuk agent untuk
+/// membuka jendela + parkir side chat-nya.
+struct AccountDetailView: View {
+    @ObservedObject var store: GroupStore
+    let accountId: String
+    @State private var selectedActor: Actor?
+    @State private var showingAddAgent = false
+    var body: some View {
+        List {
+            if let account = account {
+                Section {
+                    Button {
+                        selectedActor = account
+                    } label: {
+                        HStack(spacing: 12) {
+                            ActorAvatarView(
+                                name: account.name,
+                                online: store.online
+                                    .contains(account.name))
+                            VStack(alignment: .leading,
+                                   spacing: 2) {
+                                Text("@\(account.name)")
+                                    .bold()
+                                Text("\(account.role) · " +
+                                     "ketua akun · ketuk " +
+                                     "untuk buka jendela")
+                                    .font(.caption)
+                                    .foregroundStyle(
+                                        .secondary)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Akun")
+                }
+                Section {
+                    if agents.isEmpty {
+                        Text("Belum ada agent di akun " +
+                             "ini. Tambah agent supaya " +
+                             "akun ini punya tim sendiri.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(agents) { agent in
+                        Button {
+                            selectedActor = agent
+                        } label: {
+                            HStack(spacing: 12) {
+                                ActorAvatarView(
+                                    name: agent.name,
+                                    online: store.online
+                                        .contains(
+                                            agent.name))
+                                VStack(alignment: .leading,
+                                       spacing: 2) {
+                                    Text("@\(agent.name)")
+                                        .bold()
+                                    Text("\(agent.role) · " +
+                                        (store.isParked(agent)
+                                            ? "parkir side " +
+                                              "chat ✓"
+                                            : "belum parkir ⚠️"))
+                                        .font(.caption)
+                                        .foregroundStyle(
+                                            .secondary)
+                                }
+                            }
+                        }
+                        .swipeActions {
+                            Button("Hapus",
+                                   role: .destructive) {
+                                store.remove(agent)
+                            }
+                        }
+                    }
+                    Button {
+                        showingAddAgent = true
+                    } label: {
+                        Label(
+                            "Tambah agent di akun ini",
+                            systemImage: "plus.circle")
+                    }
+                } header: {
+                    Text("Agent @\(account.name) " +
+                         "(\(agents.count))")
+                }
+            }
+        }
+        .navigationTitle(account.map {
+            "@\($0.name)"
+        } ?? "Akun")
+        .sheet(item: $selectedActor) { actor in
+            ActorSheetView(store: store, actor: actor) {
+                selectedActor = nil
+            }
+        }
+        .sheet(isPresented: $showingAddAgent) {
+            AddActorView(
+                title: "Tambah Agent (1 akun)",
+                isAgent: true, store: store,
+                presetAccountId: accountId) {
+                showingAddAgent = false
+            }
+        }
+    }
+
+    private var account: Actor? {
+        store.actors.first { $0.id == accountId }
+    }
+    private var agents: [Actor] {
+        store.actors.filter {
+            $0.kind == "agent" &&
+            $0.accountId == accountId
+        }
+    }
+}
+
+/// Avatar gradasi + titik online, dipakai lintas tampilan.
+struct ActorAvatarView: View {
+    let name: String
+    let online: Bool
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Circle()
+                .fill(LinearGradient(
+                    colors: [.indigo, .cyan],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing))
+                .frame(width: 38, height: 38)
+                .overlay(
+                    Text(String(name.prefix(1))
+                        .uppercased())
+                        .font(.headline.bold())
+                        .foregroundStyle(.white))
+            Circle()
+                .fill(online ? Color.green : Color.gray)
+                .frame(width: 11, height: 11)
+                .overlay(Circle().stroke(
+                    .background, lineWidth: 2))
         }
     }
 }
