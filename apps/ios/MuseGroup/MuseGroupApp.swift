@@ -225,6 +225,8 @@ final class GroupStore: ObservableObject {
     /// muse.ai termuat, sudah login (ada kolom ketik),
     /// dan bukan halaman login.
     private var avatarSyncTick = 0
+    private var missingComposer: [String: Int] = [:]
+    private var lastRecover: [String: Date] = [:]
     private func watchOnline() async {
         while !Task.isCancelled {
             var now: Set<String> = []
@@ -244,6 +246,29 @@ final class GroupStore: ObservableObject {
                     """)
                 if (probe as? Bool) == true {
                     now.insert(actor.name)
+                    missingComposer[actor.id] = 0
+                } else if !busy,
+                          let parked = actor.parkedURL,
+                          let url = URL(string: parked) {
+                    // Sering keputus: composer hilang
+                    // (halaman tertidur/berpindah). Pulihkan
+                    // otomatis ke side chat parkir, maks
+                    // sekali per 30 detik per agent.
+                    missingComposer[actor.id,
+                        default: 0] += 1
+                    let last = lastRecover[actor.id]
+                        ?? .distantPast
+                    if missingComposer[actor.id]! >= 2,
+                       Date().timeIntervalSince(last) > 30 {
+                        lastRecover[actor.id] = Date()
+                        missingComposer[actor.id] = 0
+                        if view.url?.absoluteString
+                            != parked {
+                            view.load(URLRequest(url: url))
+                        } else {
+                            view.reload()
+                        }
+                    }
                 }
             }
             if now != online { online = now }
@@ -264,6 +289,9 @@ final class GroupStore: ObservableObject {
             if moved { save() }
             // Foto akun (mis. Scout) otomatis mengikuti
             // avatar akun Muse-nya, dicek berkala.
+            for actor in actors {
+                await refreshHealth(actor)
+            }
             avatarSyncTick += 1
             if avatarSyncTick % 6 == 1 {
                 for actor in actors
