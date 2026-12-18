@@ -31,6 +31,9 @@ struct Actor: Identifiable, Codable, Hashable {
     var job: String? = nil
     /// Foto agent manual (thumbnail JPEG base64).
     var avatarThumb: String? = nil
+    /// Hasil kalibrasi terakhir (composer/tombol kirim/
+    /// balasan terdeteksi) untuk status siap agent.
+    var calibration: String? = nil
 }
 
 struct Topic: Identifiable, Codable {
@@ -144,6 +147,7 @@ final class GroupStore: ObservableObject {
     /// Nama aktor yang jendelanya aktif (login + kolom ketik
     /// siap) — titik hijau; abu-abu bila belum.
     @Published var online: Set<String> = []
+    @Published var health: [String: String] = [:]
     var lastError: [String: String] = [:]
     @Published var topics: [Topic] = []
     @Published var permissionRequests:
@@ -519,6 +523,89 @@ final class GroupStore: ObservableObject {
     func revokeGrant(_ grant: PermissionGrant) {
         permissionGrants.removeAll { $0.id == grant.id }
         save()
+    }
+
+    /// Status siap per agent: login, parkir, composer.
+    func refreshHealth(_ actor: Actor) async {
+        guard let view = webViews[actor.id] else { return }
+        _ = try? await view.evaluateJavaScript(
+            Self.relayScript)
+        let probe = (try? await view.evaluateJavaScript("""
+            JSON.stringify({
+              composer: !!(window.__mgComposer &&
+                window.__mgComposer()),
+              send: !!(window.__mgClickSend),
+              login: /login|sign in|masuk/i
+                .test(document.title),
+              url: location.pathname
+            })
+            """)) as? String ?? "{}"
+        let parked = isParkedNow(actor)
+        let composer = probe.contains(
+            "\"composer\":true")
+        let login = probe.contains("\"login\":true")
+        health[actor.id] =
+            (login ? "belum login" : "login ✓") +
+            " · " + (parked ? "parkir ✓" : "belum parkir") +
+            " · " + (composer ? "composer ✓"
+                              : "composer ✗")
+    }
+
+    /// Kalibrasi: deteksi composer, tombol kirim, dan
+    /// baris balasan di halaman parkir agent ini.
+    func calibrate(_ actor: Actor) async -> String {
+        guard let view = webViews[actor.id] else {
+            return "Jendela agent belum terbuka."
+        }
+        if let parked = actor.parkedURL,
+           view.url?.absoluteString != parked,
+           let url = URL(string: parked) {
+            view.load(URLRequest(url: url))
+            try? await Task.sleep(
+                nanoseconds: 3_000_000_000)
+        }
+        _ = try? await view.evaluateJavaScript(
+            Self.relayScript)
+        let result = (try? await view
+            .evaluateJavaScript("""
+            JSON.stringify({
+              composer: !!(window.__mgComposer &&
+                window.__mgComposer()),
+              rows: window.__mgRows ?
+                window.__mgRows().length : 0,
+              url: location.pathname
+            })
+            """)) as? String ?? "{}"
+        let ok = result.contains("\"composer\":true")
+        let text = ok
+            ? "Kalibrasi ✓ composer terdeteksi, " +
+              "relay siap. " + result
+            : "Kalibrasi ✗ composer tidak terdeteksi. " +
+              "Buka jendela agent, pastikan side chat " +
+              "parkir terbuka dan sudah login. " + result
+        if let i = actors.firstIndex(
+            where: { $0.id == actor.id }) {
+            actors[i].calibration = text
+            save()
+        }
+        await refreshHealth(actor)
+        return text
+    }
+
+    /// Perbaiki agent: kembali ke parkir, muat ulang,
+    /// kalibrasi, laporkan status siapnya.
+    func fixAgent(_ actor: Actor) async -> String {
+        if !isParkedNow(actor) {
+            return await parkOrCreateSideChat(actor)
+        }
+        if let view = webViews[actor.id],
+           let parked = actor.parkedURL,
+           let url = URL(string: parked) {
+            view.load(URLRequest(url: url))
+            try? await Task.sleep(
+                nanoseconds: 3_500_000_000)
+        }
+        return await calibrate(actor)
     }
 
     func remove(_ actor: Actor) {

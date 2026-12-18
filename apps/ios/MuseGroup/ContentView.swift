@@ -694,6 +694,8 @@ struct AccountDetailView: View {
     @State private var editingJob: Actor?
     @State private var photoActor: Actor?
     @State private var photoItem: PhotosPickerItem?
+    @State private var fixMessage = ""
+    @State private var showFixMessage = false
     var body: some View {
         List {
             if let account = account {
@@ -778,8 +780,27 @@ struct AccountDetailView: View {
                                         .foregroundStyle(
                                             .secondary)
                                         .lineLimit(2)
+                                    Text(store.health[agent.id]
+                                        ?? "status siap: " +
+                                           "memeriksa…")
+                                        .font(.caption2.bold())
+                                        .foregroundStyle(
+                                            .secondary)
                                 }
                                 Spacer()
+                                Button {
+                                    Task {
+                                        fixMessage =
+                                            await store
+                                                .fixAgent(agent)
+                                        showFixMessage = true
+                                    }
+                                } label: {
+                                    Image(systemName:
+                                        "wrench.and.screwdriver.circle")
+                                        .font(.title3)
+                                }
+                                .buttonStyle(.plain)
                                 Button {
                                     photoActor = agent
                                 } label: {
@@ -858,6 +879,18 @@ struct AccountDetailView: View {
                 presetAccountId: accountId) {
                 showingAddAgent = false
             }
+        }
+        .task {
+            if let account { await store.refreshHealth(account) }
+            for agent in agents {
+                await store.refreshHealth(agent)
+            }
+        }
+        .alert("Perbaiki agent",
+               isPresented: $showFixMessage) {
+            Button("Oke") {}
+        } message: {
+            Text(fixMessage)
         }
         .sheet(item: $editingJob) { actor in
             JobEditView(store: store, actor: actor) {
