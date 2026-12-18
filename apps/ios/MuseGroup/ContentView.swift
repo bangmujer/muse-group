@@ -14,11 +14,17 @@ struct ContentView: View {
             // Jendela muse.ai tiap aktor tetap hidup di
             // hierarki walau sheet ditutup — WKWebView yang
             // dilepas dari layar dibekukan iOS, relay-nya mati.
+            // zIndex di atas TabView: webview yang tertutup
+            // total (occluded) ditidurkan WebKit sehingga
+            // fokus/isi kolom relay gagal; opacity 0.01 di
+            // lapisan atas membuatnya tetap dianggap tampil
+            // tanpa terlihat mengganggu UI.
             ForEach(store.actors) { actor in
                 WebViewBox(view: store.webView(for: actor))
                     .frame(width: 390, height: 700)
                     .opacity(0.01)
                     .allowsHitTesting(false)
+                    .zIndex(10)
             }
             TabView {
             NavigationStack {

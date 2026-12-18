@@ -136,8 +136,14 @@ final class GroupStore: ObservableObject {
             for actor in actors {
                 let view = webView(for: actor)
                 let probe = try? await view.evaluateJavaScript("""
-                    !!document.querySelector(
-                      'textarea,[contenteditable=true]') &&
+                    [...document.querySelectorAll(
+                      'textarea,[contenteditable=true]')]
+                      .some(el => {
+                        const r =
+                          el.getBoundingClientRect();
+                        return r.width > 150 &&
+                          r.height > 18;
+                      }) &&
                     !/login|sign in|masuk/i.test(
                       document.title)
                     """)
@@ -345,12 +351,34 @@ final class GroupStore: ObservableObject {
             withJSONObject: [text]))
             .flatMap { String(data: $0, encoding: .utf8) }
             ?? "[\"\"]"
-        let filled = try? await view.evaluateJavaScript(
-            "window.__mgFill(\(json)[0])")
-        let probe = String(text.prefix(40))
-        guard let filledText = filled as? String,
-              filledText.contains(probe) else {
-            lastError[actor.name] = "isi kolom tidak terverifikasi"; status = "Isi kolom \(actor.name) tidak terverifikasi."
+        // Isi kolom: coba sampai 3x. Editor muse.ai adalah
+        // contenteditable di webview tersembunyi; fokus dan
+        // seleksi bisa belum siap pada percobaan pertama.
+        // __mgFill mengembalikan diagnostik JSON (strategi
+        // yang berhasil / alasan gagal) untuk screenshot.
+        var fillDiag = ""
+        var filledOK = false
+        for attempt in 0..<3 {
+            if attempt > 0 {
+                _ = try? await view.evaluateJavaScript(relayJS)
+                try? await Task.sleep(
+                    nanoseconds: 700_000_000)
+            }
+            let filled = try? await view.evaluateJavaScript(
+                "window.__mgFill(\(json)[0])")
+            if let s = filled as? String {
+                fillDiag = s
+                if s.contains("\"ok\":true") {
+                    filledOK = true; break
+                }
+            }
+        }
+        let probe = "[Muse Group"
+        guard filledOK else {
+            lastError[actor.name] =
+                "isi kolom tidak terverifikasi " + fillDiag
+            status = "Isi kolom \(actor.name) tidak " +
+                "terverifikasi. \(fillDiag)"
             return nil
         }
         // Enter dulu, verifikasi terkirim; tombol cadangan.
@@ -427,9 +455,9 @@ final class GroupStore: ObservableObject {
                 fresh.append(row)
             }
         }
-        let probe = String(sentText.prefix(40))
+        let probe = "[Muse Group"
         guard let sentIdx = fresh.firstIndex(where: {
-            $0.contains(probe) || probe.contains($0)
+            $0.contains(probe)
         }) else {
             // Cadangan: baris baru terakhir yang bukan
             // potongan pesan terkirim.
@@ -444,14 +472,54 @@ final class GroupStore: ObservableObject {
     }
 
     private static let relayScript = """
-    // Inti relay Muse Group — mekanisme diadaptasi dari resep
+// Inti relay Muse Group — mekanisme diadaptasi dari resep
 // Muse-Productive (pianpilova-web): snapshot baris sebelum
 // kirim, isi terverifikasi, Enter terverifikasi, panen beda
-// himpunan. Ditulis ulang untuk Muse Group, dipakai semua
-// platform (iOS/Android/macOS/Windows).
+// himpunan. Ditulis ulang untuk Muse Group.
+// Catatan audit 2026-12-18: querySelector textarea/
+// contenteditable pertama sering bukan composer chat, dan
+// execCommand insertText gagal di webview tersembunyi bila
+// seleksi belum masuk editor. Karena itu composer dipilih
+// dengan skor (terlihat, lebar, dekat bawah, bukan search),
+// seleksi dipasang eksplisit, dan isi dicoba berlapis:
+// execCommand -> beforeinput -> paste -> set langsung.
+window.__mgNorm = (s) => (s || '')
+  .replace(/[“”]/g, '"').replace(/[‘’]/g, "'")
+  .replace(/\\s+/g, ' ').trim().toLowerCase();
+window.__mgComposer = () => {
+  const cands = [...document.querySelectorAll(
+    'textarea,[contenteditable="true"],' +
+    '[contenteditable=""],[role="textbox"]')];
+  let best = null, bestScore = -1e9;
+  for (const el of cands) {
+    if (el.disabled || el.readOnly) continue;
+    const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    if (r.width < 150 || r.height < 18) continue;
+    if (cs.display === 'none' ||
+        cs.visibility === 'hidden') continue;
+    const hint = ((el.getAttribute('placeholder') || '') +
+      ' ' + (el.getAttribute('aria-label') || '') +
+      ' ' + (el.getAttribute('data-placeholder') || ''))
+      .toLowerCase();
+    if (/search|cari|login|email|password|kata sandi/
+        .test(hint)) continue;
+    if (el.type === 'search' || el.type === 'email' ||
+        el.type === 'password') continue;
+    let score = r.bottom + r.width;
+    if (el.isContentEditable) score += 500;
+    if (el.getAttribute('role') === 'textbox') score += 200;
+    if (/message|pesan|chat|tulis|ask|reply|balas/
+        .test(hint)) score += 1000;
+    if (score > bestScore) { bestScore = score; best = el; }
+  }
+  return best;
+};
+window.__mgValue = (input) => input
+  ? (input.value ?? input.innerText ??
+     input.textContent ?? '') : '';
 window.__mgRows = () => {
-  const input = document.querySelector(
-    'textarea,[contenteditable=true]');
+  const input = window.__mgComposer();
   let root = document.body;
   if (input) {
     let el = input;
@@ -470,39 +538,109 @@ window.__mgRows = () => {
   let texts = [...nodes]
     .map(n => (n.innerText || '').trim())
     .filter(s => s.length > 0);
-  // Buang wadah gabungan yang memuat teks node lain seluruhnya.
   texts = texts.filter((s, i) =>
     !texts.some((o, j) => j !== i && s.length > o.length &&
       s.includes(o)));
   if (texts.length < 2) {
-    texts = (root.innerText || '').split('\n')
+    texts = (root.innerText || '').split('\\n')
       .map(s => s.trim()).filter(s => s.length > 1);
   }
   return texts.slice(-80);
 };
-window.__mgFill = (text) => {
-  const input = document.querySelector(
-    'textarea,[contenteditable=true]');
-  if (!input) return '';
+window.__mgFill = async (text) => {
+  const sleep = (ms) =>
+    new Promise(r => setTimeout(r, ms));
+  const input = window.__mgComposer();
+  if (!input) return JSON.stringify(
+    {ok: false, why: 'composer-tidak-ketemu'});
+  const tag = input.tagName.toLowerCase() +
+    (input.isContentEditable ? '/editable' : '');
+  const check = () => window.__mgNorm(
+    window.__mgValue(input)).includes('muse group');
+  const diag = (ok, how) => JSON.stringify({ok, how, tag,
+    val: window.__mgValue(input).slice(0, 60)});
+  try {
+    input.scrollIntoView({block: 'center'});
+  } catch (e) {}
   input.focus();
-  if (input.tagName === 'TEXTAREA' || input.tagName === 'INPUT') {
+  try { input.click(); } catch (e) {}
+  await sleep(200);
+  const selectAll = () => {
+    input.focus();
+    if (input.setSelectionRange) {
+      try {
+        input.setSelectionRange(0,
+          (input.value || '').length);
+      } catch (e) {}
+    } else {
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(input);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+  };
+  // 1) execCommand dengan seleksi eksplisit.
+  selectAll();
+  let done = false;
+  try {
+    done = document.execCommand('insertText', false, text);
+  } catch (e) {}
+  await sleep(250);
+  if (done && check()) return diag(true, 'exec');
+  // 2) beforeinput (editor Lexical/ProseMirror).
+  selectAll();
+  try {
+    input.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertText', data: text,
+      bubbles: true, cancelable: true}));
+  } catch (e) {}
+  await sleep(250);
+  if (check()) return diag(true, 'beforeinput');
+  // 3) Paste sintetis.
+  selectAll();
+  try {
+    const dt = new DataTransfer();
+    dt.setData('text/plain', text);
+    input.dispatchEvent(new ClipboardEvent('paste', {
+      clipboardData: dt, bubbles: true,
+      cancelable: true}));
+  } catch (e) {}
+  await sleep(250);
+  if (check()) return diag(true, 'paste');
+  // 4) Set langsung + event input (React tracker hack).
+  if (input.tagName === 'TEXTAREA' ||
+      input.tagName === 'INPUT') {
     const proto = input.tagName === 'TEXTAREA'
       ? HTMLTextAreaElement.prototype
       : HTMLInputElement.prototype;
-    Object.getOwnPropertyDescriptor(proto, 'value')
-      .set.call(input, text);
+    const setter = Object.getOwnPropertyDescriptor(
+      proto, 'value').set;
+    if (input._valueTracker) {
+      input._valueTracker.setValue('');
+    }
+    setter.call(input, text);
   } else {
-    document.execCommand('selectAll', false, null);
-    document.execCommand('insertText', false, text);
+    input.textContent = text;
   }
-  input.dispatchEvent(new Event('input', {bubbles: true}));
-  input.dispatchEvent(new Event('change', {bubbles: true}));
-  return (input.value ?? input.innerText ?? '').trim();
+  try {
+    input.dispatchEvent(new InputEvent('input', {
+      inputType: 'insertText', data: text,
+      bubbles: true}));
+  } catch (e) {
+    input.dispatchEvent(
+      new Event('input', {bubbles: true}));
+  }
+  input.dispatchEvent(new Event('change',
+    {bubbles: true}));
+  await sleep(300);
+  if (check()) return diag(true, 'direct');
+  return diag(false, 'semua-strategi-gagal');
 };
 window.__mgEnter = () => {
-  const input = document.querySelector(
-    'textarea,[contenteditable=true]');
+  const input = window.__mgComposer();
   if (!input) return false;
+  input.focus();
   for (const type of ['keydown', 'keypress', 'keyup']) {
     input.dispatchEvent(new KeyboardEvent(type, {
       key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
@@ -511,31 +649,30 @@ window.__mgEnter = () => {
   return true;
 };
 window.__mgClickSend = () => {
+  const input = window.__mgComposer();
   const buttons = [...document.querySelectorAll(
-    'button:not([disabled])')];
+    'button:not([disabled])')].filter(b => {
+      const r = b.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
   let send = buttons.find(b =>
-    /send|kirim/i.test(b.getAttribute('aria-label') || ''));
-  if (!send) {
-    const input = document.querySelector(
-      'textarea,[contenteditable=true]');
-    let el = input;
-    for (let i = 0; i < 5 && el && !send; i++) {
-      el = el.parentElement;
-      if (!el) break;
-      const near = [...el.querySelectorAll(
-        'button:not([disabled])')];
-      if (near.length) send = near[near.length - 1];
-    }
+    /send|kirim/i.test(
+      b.getAttribute('aria-label') || ''));
+  if (!send && input) {
+    const ir = input.getBoundingClientRect();
+    const near = buttons.filter(b => {
+      const r = b.getBoundingClientRect();
+      return Math.abs(r.top - ir.top) < 120 &&
+        r.left > ir.left + ir.width * 0.5;
+    });
+    if (near.length) send = near[near.length - 1];
   }
   if (!send) return false;
   send.click();
   return true;
 };
-window.__mgInputValue = () => {
-  const input = document.querySelector(
-    'textarea,[contenteditable=true]');
-  return input ? (input.value ?? input.innerText ?? '').trim() : '';
-};
+window.__mgInputValue = () =>
+  window.__mgValue(window.__mgComposer()).trim();
 
 """
 
