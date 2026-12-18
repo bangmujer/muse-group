@@ -164,6 +164,26 @@ final class GroupStore: ObservableObject {
               role: "Tiket & Perjalanan", kind: "agent",
               accountId: "scout",
               persona: "Tiket dan perjalanan: cari/bandingkan tiket pesawat/kereta/kapal, hotel, itinerary, siapkan pemesanan. Pembayaran akhir wajib izin pemilik."),
+        Actor(id: "agent-bisnis", name: "Bisnis",
+              role: "Bisnis & Usaha", kind: "agent",
+              accountId: "scout",
+              persona: "Bisnis: ide usaha, hitung modal/harga/keuntungan, strategi jualan, proposal."),
+        Actor(id: "agent-konten", name: "Konten",
+              role: "Konten & Media Sosial", kind: "agent",
+              accountId: "scout",
+              persona: "Konten: script video, caption, ide konten, jadwal posting, thumbnail."),
+        Actor(id: "agent-data", name: "Data",
+              role: "Data & Statistik", kind: "agent",
+              accountId: "scout",
+              persona: "Data: olah spreadsheet/CSV, grafik, ringkasan angka, statistik."),
+        Actor(id: "agent-keuangan", name: "Keuangan",
+              role: "Keuangan Pribadi", kind: "agent",
+              accountId: "scout",
+              persona: "Keuangan: catat pengeluaran, anggaran, pengingat tagihan."),
+        Actor(id: "agent-sehat", name: "Sehat",
+              role: "Kesehatan & Kebugaran", kind: "agent",
+              accountId: "scout",
+              persona: "Sehat: jadwal olahraga, pola makan, pengingat obat. Bukan pengganti dokter."),
     ]
     @Published var messages: [GroupMessage] = []
     @Published var status = ""
@@ -491,6 +511,16 @@ final class GroupStore: ObservableObject {
             return "Perkuliahan: revisi skripsi, parafrase, sitasi, metodologi, analisis data, presentasi sidang. Membantu menulis/merevisi, bukan mengarang data."
         case "Travel":
             return "Tiket dan perjalanan: cari/bandingkan tiket pesawat/kereta/kapal, hotel, itinerary, siapkan pemesanan. Pembayaran akhir wajib izin pemilik."
+        case "Bisnis":
+            return "Bisnis: ide usaha, hitung modal/harga/keuntungan, strategi jualan, proposal."
+        case "Konten":
+            return "Konten: script video, caption, ide konten, jadwal posting, thumbnail."
+        case "Data":
+            return "Data: olah spreadsheet/CSV, grafik, ringkasan angka, statistik."
+        case "Keuangan":
+            return "Keuangan: catat pengeluaran, anggaran, pengingat tagihan."
+        case "Sehat":
+            return "Sehat: jadwal olahraga, pola makan, pengingat obat. Bukan pengganti dokter."
         default:
             return actor.persona.isEmpty
                 ? actor.role : actor.persona
@@ -1596,6 +1626,26 @@ window.__mgInputValue = () =>
                 Actor(id: "agent-akademik",
                       name: "Akademik",
                       role: "Perkuliahan & Skripsi",
+                      kind: "agent", accountId: "scout"),
+                Actor(id: "agent-bisnis",
+                      name: "Bisnis",
+                      role: "Bisnis & Usaha",
+                      kind: "agent", accountId: "scout"),
+                Actor(id: "agent-konten",
+                      name: "Konten",
+                      role: "Konten & Media Sosial",
+                      kind: "agent", accountId: "scout"),
+                Actor(id: "agent-data",
+                      name: "Data",
+                      role: "Data & Statistik",
+                      kind: "agent", accountId: "scout"),
+                Actor(id: "agent-keuangan",
+                      name: "Keuangan",
+                      role: "Keuangan Pribadi",
+                      kind: "agent", accountId: "scout"),
+                Actor(id: "agent-sehat",
+                      name: "Sehat",
+                      role: "Kesehatan & Kebugaran",
                       kind: "agent", accountId: "scout"),
                 Actor(id: "agent-travel",
                       name: "Travel",

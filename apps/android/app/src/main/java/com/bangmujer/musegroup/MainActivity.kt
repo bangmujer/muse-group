@@ -1641,6 +1641,16 @@ private fun loadActors(
             "agent", "scout", job = "Perkuliahan: revisi skripsi, parafrase, sitasi, metodologi, analisis data, presentasi sidang. Membantu menulis/merevisi, bukan mengarang data."),
         Actor("agent-travel", "Travel", "Tiket & Perjalanan",
             "agent", "scout", job = "Tiket dan perjalanan: cari/bandingkan tiket pesawat/kereta/kapal, hotel, itinerary, siapkan pemesanan. Pembayaran akhir wajib izin pemilik."),
+        Actor("agent-bisnis", "Bisnis", "Bisnis & Usaha",
+            "agent", "scout", job = "Bisnis: ide usaha, hitung modal/harga/keuntungan, strategi jualan, proposal."),
+        Actor("agent-konten", "Konten", "Konten & Media Sosial",
+            "agent", "scout", job = "Konten: script video, caption, ide konten, jadwal posting, thumbnail."),
+        Actor("agent-data", "Data", "Data & Statistik",
+            "agent", "scout", job = "Data: olah spreadsheet/CSV, grafik, ringkasan angka, statistik."),
+        Actor("agent-keuangan", "Keuangan", "Keuangan Pribadi",
+            "agent", "scout", job = "Keuangan: catat pengeluaran, anggaran, pengingat tagihan."),
+        Actor("agent-sehat", "Sehat", "Kesehatan & Kebugaran",
+            "agent", "scout", job = "Sehat: jadwal olahraga, pola makan, pengingat obat. Bukan pengganti dokter."),
     )
 }
 
