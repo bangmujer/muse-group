@@ -411,6 +411,9 @@ struct ContentView: View {
                 .navigationTitle("Akun & Agent")
                 .toolbar {
                     Menu {
+                        Button("+ Tambah Aktor OpenAI") {
+                            store.addOpenAI()
+                        }
                         Button("+ Tambah Akun") {
                             showingAddAccount = true
                         }

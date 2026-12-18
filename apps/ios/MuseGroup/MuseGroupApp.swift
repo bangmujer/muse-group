@@ -455,6 +455,20 @@ final class GroupStore: ObservableObject {
         return view
     }
 
+    func addOpenAI() {
+        let n = actors.filter {
+            $0.service == "openai" }.count + 1
+        let id = "openai-" + slug("api\(n)")
+        actors.append(Actor(
+            id: id, name: "OpenAI\(n)",
+            role: "Format OpenAI (API)",
+            kind: "account", accountId: id,
+            service: "openai",
+            apiBase: "https://api.openai.com/v1",
+            apiModel: "gpt-4o-mini"))
+        save()
+    }
+
     func addAccount(name: String, role: String) {
         let id = slug(name)
         actors.append(Actor(id: id, name: name, role: role,
