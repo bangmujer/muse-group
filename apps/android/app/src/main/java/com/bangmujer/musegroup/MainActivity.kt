@@ -1,60 +1,135 @@
 package com.bangmujer.musegroup
 
 import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
+import android.provider.OpenableColumns
+import android.util.Base64
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.*
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.coroutines.resume
 
 /**
- * Muse Group Android: banyak akun Muse asli dalam satu grup.
- * Tiap akun = WebView muse.ai dengan profil sesi terpisah
- * (AndroidX WebKit multi-profile bila perangkat mendukung;
- * agent dalam 1 akun berbagi profil akunnya).
- * Pemilik akun login sendiri; aplikasi tidak melihat password.
+ * Muse Group Android — paritas penuh iOS: 6 tab, relay v2,
+ * parkir side chat, kartu izin, katalog plugin, Markdown,
+ * estimasi token, job+foto agent, peserta diskusi,
+ * autocomplete @mention, hapus pilih-banyak, reaksi,
+ * balas kutip, keputusan jadi tugas, lampiran, notifikasi.
+ * Padanan audio senyap iOS: foreground service saat relay.
  */
 data class Actor(
     val id: String, val name: String, val role: String,
     val kind: String, val accountId: String,
-    val persona: String = "",
+    val persona: String = "", var job: String = "",
+    var parkedUrl: String? = null, var photoUri: String? = null,
+    var health: String = "",
 )
+data class GroupMessage(
+    val from: String, val text: String, val at: Long = System.currentTimeMillis(),
+    val attachmentName: String? = null, val attachmentUri: String? = null,
+    val permissionId: String? = null,
+    var reactions: MutableList<String> = mutableListOf(),
+)
+data class Topic(
+    val id: String, val title: String,
+    val messages: MutableList<GroupMessage> = mutableListOf(),
+    var participantIds: List<String> = emptyList(),
+)
+data class TaskItem(val title: String, val assignee: String,
+                    var done: Boolean = false)
+data class Permit(val id: String, val actorId: String,
+                  val actorName: String, val what: String,
+                  val topicId: String?, var decision: String? = null)
+data class Grant(val actorId: String, val actorName: String,
+                 val what: String)
+data class Attachment(val name: String, val mime: String,
+                      val b64: String, val uri: String?)
 
-data class GroupMessage(val from: String, val text: String)
+class RelayService : Service() {
+    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onStartCommand(intent: Intent?, flags: Int,
+                                startId: Int): Int {
+        val channelId = "muse-group-relay"
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(
+            channelId, "Muse Group", NotificationManager.IMPORTANCE_LOW))
+        val notification: Notification =
+            NotificationCompat.Builder(this, channelId)
+                .setContentTitle("Muse Group")
+                .setContentText("Relay agent berjalan…")
+                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .build()
+        startForeground(7, notification)
+        return START_STICKY
+    }
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(
+                arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
+        }
         setContent { MaterialTheme { MuseGroupApp() } }
     }
 }
 
 @SuppressLint("SetJavaScriptEnabled")
-fun makeWebView(context: android.content.Context,
-                profile: String): WebView {
+fun makeWebView(context: Context, profile: String,
+                url: String?): WebView {
     val view = WebView(context)
-    // Profil sesi terpisah per akun (multi-profile AndroidX WebKit).
     runCatching {
-        val storeClass = Class.forName(
-            "androidx.webkit.ProfileStore")
-        val store = storeClass.getMethod("getInstance")
-            .invoke(null)
+        val storeClass = Class.forName("androidx.webkit.ProfileStore")
+        val store = storeClass.getMethod("getInstance").invoke(null)
         storeClass.getMethod("getOrCreateProfile", String::class.java)
             .invoke(store, profile)
         val compat = Class.forName("androidx.webkit.WebViewCompat")
@@ -65,42 +140,75 @@ fun makeWebView(context: android.content.Context,
     view.settings.domStorageEnabled = true
     CookieManager.getInstance().setAcceptCookie(true)
     view.webViewClient = WebViewClient()
-    view.loadUrl("https://muse.ai/")
+    view.loadUrl(url ?: "https://muse.ai/")
     return view
 }
 
+/** evaluateJavascript mengembalikan JSON-encoded string. */
 suspend fun WebView.js(script: String): String =
     suspendCancellableCoroutine { cont ->
         evaluateJavascript(script) { value ->
-            cont.resume(value?.trim('"')
-                ?.replace("\\n", "\n")
-                ?.replace("\\\"", "\"") ?: "")
+            val decoded = runCatching {
+                JSONObject("{\"v\":$value}").optString("v")
+            }.getOrDefault(value?.trim('"') ?: "")
+            cont.resume(decoded)
         }
     }
+
+fun tokens(text: String): Int =
+    maxOf(1, Math.round(text.length / 4.0).toInt())
+
+fun stamp(at: Long): String = SimpleDateFormat(
+    "EEEE, d MMM yyyy · HH.mm", Locale("id", "ID")).format(Date(at))
+
+fun notifyReply(context: Context, name: String, text: String) {
+    runCatching {
+        val manager = context.getSystemService(
+            NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel(
+            "muse-group", "Muse Group",
+            NotificationManager.IMPORTANCE_DEFAULT))
+        manager.notify((System.currentTimeMillis() % 100000).toInt(),
+            NotificationCompat.Builder(context, "muse-group")
+                .setContentTitle("Muse Group · @$name")
+                .setContentText(text.take(160))
+                .setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setAutoCancel(true).build())
+    }
+}
+
 
 @Composable
 fun MuseGroupApp() {
     val context = LocalContext.current
-    val prefs = remember {
-        context.getSharedPreferences("muse-group", 0)
-    }
+    val prefs = remember { context.getSharedPreferences("muse-group", 0) }
     var actors by remember { mutableStateOf(loadActors(prefs)) }
     var messages by remember { mutableStateOf(loadMessages(prefs)) }
-    var tab by remember { mutableStateOf(0) }
+    var topics by remember { mutableStateOf(loadTopics(prefs)) }
+    var tasks by remember { mutableStateOf(loadTasks(prefs)) }
+    var permits by remember { mutableStateOf(loadPermits(prefs)) }
+    var grants by remember { mutableStateOf(loadGrants(prefs)) }
+    var notes by remember {
+        mutableStateOf(prefs.getString("notes", null)
+            ?: "Aturan grup:\n- @nama/@all membangunkan agent.\n")
+    }
+    var tab by remember { mutableStateOf("Chat") }
+    var topicId by remember { mutableStateOf<String?>(null) }
     var composer by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Actor?>(null) }
-    var showGuide by remember { mutableStateOf(false) }
     var addKind by remember { mutableStateOf<String?>(null) }
+    var addAccountId by remember { mutableStateOf<String?>(null) }
+    var pendingAttach by remember { mutableStateOf<Attachment?>(null) }
+    var selecting by remember { mutableStateOf(false) }
+    var selectedIdx by remember { mutableStateOf(setOf<Int>()) }
     val webViews = remember { mutableMapOf<String, WebView>() }
     val scope = rememberCoroutineScope()
 
-    fun webView(actor: Actor): WebView =
-        webViews.getOrPut(actor.id) {
-            makeWebView(context, "mg-" + actor.accountId)
-        }
-
+    fun webView(actor: Actor): WebView = webViews.getOrPut(actor.id) {
+        makeWebView(context, "mg-" + actor.accountId, actor.parkedUrl)
+    }
     fun save() {
         prefs.edit()
             .putString("actors", JSONArray().apply {
@@ -108,339 +216,1743 @@ fun MuseGroupApp() {
                     .put("id", a.id).put("name", a.name)
                     .put("role", a.role).put("kind", a.kind)
                     .put("accountId", a.accountId)
-                    .put("persona", a.persona)) }
+                    .put("persona", a.persona).put("job", a.job)
+                    .put("parkedUrl", a.parkedUrl ?: JSONObject.NULL)
+                    .put("photoUri", a.photoUri ?: JSONObject.NULL)) }
             }.toString())
-            .putString("messages", JSONArray().apply {
-                messages.takeLast(500).forEach { m -> put(
-                    JSONObject().put("from", m.from)
-                        .put("text", m.text)) }
+            .putString("messages", messagesJson(messages.takeLast(500)))
+            .putString("topics", JSONArray().apply {
+                topics.forEach { t -> put(JSONObject()
+                    .put("id", t.id).put("title", t.title)
+                    .put("participantIds", JSONArray(t.participantIds))
+                    .put("messages", JSONArray(messagesJson(t.messages)))) }
             }.toString())
-            .apply()
+            .putString("tasks", JSONArray().apply {
+                tasks.forEach { t -> put(JSONObject()
+                    .put("title", t.title).put("assignee", t.assignee)
+                    .put("done", t.done)) }
+            }.toString())
+            .putString("permits", JSONArray().apply {
+                permits.forEach { p -> put(JSONObject()
+                    .put("id", p.id).put("actorId", p.actorId)
+                    .put("actorName", p.actorName).put("what", p.what)
+                    .put("topicId", p.topicId ?: JSONObject.NULL)
+                    .put("decision", p.decision ?: JSONObject.NULL)) }
+            }.toString())
+            .putString("grants", JSONArray().apply {
+                grants.forEach { g -> put(JSONObject()
+                    .put("actorId", g.actorId)
+                    .put("actorName", g.actorName).put("what", g.what)) }
+            }.toString())
+            .putString("notes", notes).apply()
     }
-
+    fun currentTopic(): Topic? = topics.firstOrNull { it.id == topicId }
+    fun currentMessages(): List<GroupMessage> =
+        currentTopic()?.messages ?: messages
+    fun append(message: GroupMessage) {
+        val topic = currentTopic()
+        if (topic != null) {
+            topic.messages.add(message)
+            topics = topics.toList()
+        } else messages = messages + message
+        save()
+    }
     fun targets(text: String): List<Actor> {
+        val topic = currentTopic()
+        val pool = if (topic != null && topic.participantIds.isNotEmpty())
+            actors.filter { it.id in topic.participantIds } else actors
         val lower = " " + text.lowercase() + " "
         if ("@all" in lower || "@semua" in lower) {
-            val withAgents = actors.filter { it.kind == "agent" }
+            val withAgents = pool.filter { it.kind == "agent" }
                 .map { it.accountId }.toSet()
-            return actors.filter {
-                it.kind == "agent" || it.accountId !in withAgents
-            }
+            return pool.filter {
+                it.kind == "agent" || it.accountId !in withAgents }
         }
-        val hit = actors.filter {
-            "@" + it.name.lowercase() in lower
-        }
+        val hit = pool.filter { "@" + it.name.lowercase() in lower }
         return hit.ifEmpty { targets("@all") }
     }
-
-    suspend fun harvest(view: WebView): String = view.js(
-        """(() => { const n = document.querySelectorAll(
-          '[data-message-author-role="assistant"],' +
-          '.assistant-message, article');
-          const last = n[n.length - 1];
-          return last ? last.innerText.trim() : ''; })()""")
-
-    suspend fun deliver(actor: Actor, from: String,
-                        text: String, hop: Int) {
-        status = "Mengantar ke ${actor.name}…"
+    suspend fun rows(view: WebView): List<String> {
+        val raw = view.js(
+            "JSON.stringify(window.__mgRows ? window.__mgRows() : [])")
+        return runCatching {
+            val array = JSONArray(raw)
+            List(array.length()) { array.optString(it) }
+        }.getOrDefault(emptyList())
+    }
+    suspend fun relaySend(actor: Actor, text: String,
+                          attach: Attachment?): String {
+        val parked = actor.parkedUrl
+            ?: throw Exception("belum diparkir di side chat")
+        val path = Uri.parse(parked).path ?: "/"
+        if (path == "/" || path.isEmpty())
+            throw Exception("belum diparkir di side chat")
         val view = webView(actor)
-        val before = harvest(view)
-        val persona = if (actor.kind == "agent")
-            "Kamu adalah agent \"${actor.name}\" (${actor.role}) " +
-            "di dalam satu akun Muse yang sama dengan agent lain. " +
-            (if (actor.persona.isEmpty()) ""
-             else "Persona/tugasmu: ${actor.persona} ") +
-            "Jawab HANYA sebagai ${actor.name}.\n" else ""
-        val relay = persona + "[Muse Group — dari $from] $text\n" +
-            "Balas di grup; sebut @nama bila perlu membangunkan " +
-            "anggota lain."
-        val quoted = JSONObject.quote(relay)
-        view.js("""(() => {
-          const input = document.querySelector(
-            'textarea,[contenteditable=true]');
-          if (!input) return false;
-          input.focus();
-          document.execCommand('selectAll', false, null);
-          document.execCommand('insertText', false, $quoted);
-          const buttons = [...document.querySelectorAll('button')];
-          const send = buttons.find(b =>
-            /send|kirim/i.test(b.getAttribute('aria-label') || ''))
-            || buttons[buttons.length - 1];
-          if (send) send.click();
-          return true; })()""")
-        var last = before
-        var stable = 0
-        var reply: String? = null
-        for (i in 0 until 60) {
-            delay(2000)
-            val now = harvest(view)
-            if (now.isNotEmpty() && now != before) {
-                if (now == last) {
-                    if (++stable >= 2) { reply = now; break }
-                } else { stable = 0; last = now }
-            }
+        if (view.url != parked) {
+            view.loadUrl(parked); delay(2500)
         }
-        val finalReply = reply ?: last.takeIf { it != before }
-            ?: return
-        messages = messages + GroupMessage(actor.name, finalReply)
-        save()
+        view.js(RELAY_JS); delay(500)
+        val before = rows(view).toSet()
+        var diag = ""
+        var filled = false
+        for (attempt in 0 until 4) {
+            if (attempt == 1) {
+                view.loadUrl(parked); delay(3500)
+                view.js(RELAY_JS); delay(800)
+            }
+            diag = view.js(
+                "window.__mgFill ? window.__mgFill(" +
+                    JSONObject.quote(text) +
+                    ").then(r => window.__mgDiag = r) : ''")
+            for (i in 0 until 20) {
+                delay(500)
+                diag = view.js("window.__mgDiag || ''")
+                if (diag.isNotEmpty()) break
+            }
+            view.js("window.__mgDiag = ''")
+            if ("\"ok\":true" in diag) { filled = true; break }
+        }
+        if (!filled) throw Exception(
+            "isi kolom tidak terverifikasi $diag")
+        if (attach != null) {
+            view.js("window.__mgAttach ? window.__mgAttach(" +
+                JSONObject.quote(attach.name) + "," +
+                JSONObject.quote(attach.mime) + "," +
+                JSONObject.quote(attach.b64) +
+                ").then(r => window.__mgDiag = r) : ''")
+            var attached = ""
+            for (i in 0 until 20) {
+                delay(500)
+                attached = view.js("window.__mgDiag || ''")
+                if (attached.isNotEmpty()) break
+            }
+            view.js("window.__mgDiag = ''")
+            if (attached != "attached") throw Exception(
+                "lampiran gagal ditempel ($attached)")
+            delay(1500)
+        }
+        for (mode in listOf("__mgClickSend", "__mgEnter",
+                            "__mgClickSend")) {
+            view.js("window.$mode && window.$mode()")
+            delay(1200)
+            val value = view.js(
+                "window.__mgInputValue ? window.__mgInputValue() : ''")
+            if ("[Muse Group" !in value) break
+        }
+        var last = ""
+        var stable = 0
+        for (i in 0 until 90) {
+            delay(2000)
+            val fresh = rows(view).filter {
+                it !in before && "[Muse Group" !in it }
+            val candidate = fresh.lastOrNull() ?: continue
+            if (candidate == last) {
+                if (++stable >= 2) return last
+            } else { stable = 0; last = candidate }
+        }
+        if (last.isEmpty()) throw Exception("balasan tidak terpanen")
+        return last
+    }
+    suspend fun deliver(actor: Actor, from: String, text: String,
+                        hop: Int, attach: Attachment?) {
+        status = "Mengantar ke ${actor.name}…"
+        val roster = actors.filter { it.id != actor.id }
+            .joinToString(", ") { "@${it.name} (${it.role})" }
+        val mine = grants.filter { it.actorId == actor.id }
+        val persona = "Kamu adalah " +
+            (if (actor.kind == "agent") "agent " else "") +
+            "\"${actor.name}\" (${actor.role}) di grup Muse Group.\n" +
+            "JOB KAMU: ${actor.job.ifEmpty { actor.persona.ifEmpty { actor.role } }}\n" +
+            "ATURAN KERJA: Kerjakan HANYA sesuai job kamu. " +
+            "Di luar job atau belum bisa, jelaskan kendala lalu " +
+            "minta bantuan @nama agent tepat. Anggota lain: $roster.\n" +
+            "ATURAN IZIN BERBAGI: sebelum membagikan memory/file/" +
+            "info pribadi pemilik akunmu, tulis [IZIN: <apa>] " +
+            "lalu berhenti menunggu keputusan." +
+            (if (mine.isEmpty()) "" else
+                " Pemilik sudah mengizinkan SELAMANYA: " +
+                    mine.joinToString("; ") { it.what }) +
+            "\nJawab HANYA sebagai ${actor.name}.\n"
+        val topic = currentTopic()
+        val relay = persona +
+            (if (topic != null) "[Diskusi: ${topic.title}]\n" else "") +
+            "[Muse Group — dari $from] $text\n" +
+            "Balas di grup; sebut @nama bila perlu."
+        val reply = runCatching { relaySend(actor, relay, attach) }
+            .getOrElse { error ->
+                append(GroupMessage(actor.name,
+                    "⚠️ Tidak ada balasan (${error.message}). " +
+                    "Buka tab Kru → @${actor.name}, pastikan login " +
+                    "dan parkir side chat, lalu kirim lagi."))
+                return
+            }
+        if (reply.isEmpty()) return
+        append(GroupMessage(actor.name, reply))
+        notifyReply(context, actor.name, reply)
+        val ask = Regex("""\[IZIN:\s*([^\]]+)\]""").find(reply)
+        if (ask != null) {
+            val request = Permit(
+                System.currentTimeMillis().toString() + actor.id,
+                actor.id, actor.name, ask.groupValues[1].trim(),
+                topicId)
+            permits = permits + request
+            append(GroupMessage(actor.name,
+                "Minta izin membagikan ke grup: ${request.what}",
+                permissionId = request.id))
+            save(); return
+        }
         val okWords = setOf("siap", "oke", "ok", "hadir", "aman",
             "masuk", "diterima", "baik", "beres", "noted",
             "mantap", "iya", "ya")
-        val words = finalReply.lowercase()
+        val words = reply.lowercase()
+            .replace(Regex("@\\S+"), " ")
             .split(Regex("[^\\p{L}]+")).filter { it.isNotEmpty() }
-        val empty = words.size in 1..4 &&
-            words.all { it in okWords }
-        if (hop >= 6 || empty) return
+        if (hop >= 6 || (words.size in 1..4 &&
+                words.all { it in okWords })) return
         actors.filter {
             it.id != actor.id &&
-            "@" + it.name.lowercase() in finalReply.lowercase()
+            "@" + it.name.lowercase() in reply.lowercase()
         }.forEach { target ->
             delay(1500)
-            deliver(target, actor.name, finalReply, hop + 1)
+            deliver(target, actor.name, reply, hop + 1, null)
+        }
+    }
+    fun sendText(text: String, attach: Attachment?) {
+        if (busy || (text.isEmpty() && attach == null)) return
+        busy = true
+        runCatching {
+            context.startForegroundService(
+                Intent(context, RelayService::class.java))
+        }
+        val shown = text.ifEmpty {
+            "[Lampiran: ${attach?.name ?: "file"}]" }
+        append(GroupMessage("Boss", shown,
+            attachmentName = attach?.name,
+            attachmentUri = attach?.uri))
+        scope.launch {
+            val lanes = targets(shown).groupBy { it.accountId }
+            coroutineScope {
+                lanes.values.forEach { lane ->
+                    launch {
+                        lane.forEach {
+                            deliver(it, "Boss", shown, 0, attach)
+                        }
+                    }
+                }
+            }
+            status = "Selesai."
+            busy = false
+            runCatching {
+                context.stopService(
+                    Intent(context, RelayService::class.java))
+            }
         }
     }
 
-    Scaffold(
-        bottomBar = {
-            NavigationBar {
+
+    val attachLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            val name = queryName(context, uri)
+            val mime = context.contentResolver.getType(uri)
+                ?: "application/octet-stream"
+            val bytes = runCatching {
+                context.contentResolver.openInputStream(uri)
+                    ?.readBytes()
+            }.getOrNull()
+            if (bytes != null) pendingAttach = Attachment(
+                name, mime,
+                Base64.encodeToString(bytes, Base64.NO_WRAP),
+                uri.toString())
+        }
+    }
+    var photoActor by remember { mutableStateOf<Actor?>(null) }
+    val photoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()) { uri: Uri? ->
+        val actor = photoActor
+        if (uri != null && actor != null) {
+            actor.photoUri = uri.toString()
+            actors = actors.toList(); save()
+        }
+        photoActor = null
+    }
+
+    Scaffold(bottomBar = {
+        NavigationBar {
+            listOf("Chat", "Diskusi", "Tugas", "Kru",
+                   "Plugin", "Catatan").forEach { name ->
                 NavigationBarItem(
-                    selected = tab == 0, onClick = { tab = 0 },
-                    icon = { Text("Grup") }, label = { Text("Grup") })
-                NavigationBarItem(
-                    selected = tab == 1, onClick = { tab = 1 },
-                    icon = { Text("Akun") }, label = { Text("Akun") })
+                    selected = tab == name,
+                    onClick = {
+                        tab = name
+                        if (name != "Diskusi") topicId = null
+                    },
+                    icon = { Text(name.take(1)) },
+                    label = { Text(name) })
             }
         }
-    ) { padding ->
+    }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween) {
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically) {
                 Text("Muse Group",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold)
-                TextButton(onClick = { showGuide = true }) {
-                    Text("Panduan")
-                }
-            }
-            if (status.isNotEmpty()) {
-                Text(status, Modifier.padding(horizontal = 12.dp),
+                if (status.isNotEmpty()) Text(status,
                     style = MaterialTheme.typography.bodySmall)
             }
-            if (tab == 0) {
-                LazyColumn(
-                    Modifier.weight(1f).padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(messages) { message ->
-                        Column(
-                            Modifier.fillMaxWidth()
-                                .padding(4.dp),
-                        ) {
-                            Text(message.from,
-                                fontWeight = FontWeight.Bold)
-                            Text(message.text,
-                                fontFamily = if ("```" in message.text)
-                                    FontFamily.Monospace else null)
-                        }
-                    }
-                }
-                Row(Modifier.padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = composer,
-                        onValueChange = { composer = it },
-                        placeholder = {
-                            Text("Pesan grup… @agent, @akun, @all")
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    Button(
-                        enabled = !busy,
-                        onClick = {
-                            val text = composer.trim()
-                            if (text.isEmpty()) return@Button
-                            composer = ""
-                            busy = true
-                            messages = messages +
-                                GroupMessage("Boss", text)
-                            save()
-                            scope.launch {
-                                targets(text).forEach {
-                                    deliver(it, "Boss", text, 0)
-                                }
-                                status = "Selesai."
-                                busy = false
-                            }
-                        },
-                    ) { Text("Kirim") }
-                }
-            } else {
-                Row(Modifier.padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { addKind = "account" }) {
-                        Text("+ Tambah Akun")
-                    }
-                    OutlinedButton(onClick = { addKind = "agent" }) {
-                        Text("+ Agent (1 akun)")
-                    }
-                }
-                LazyColumn(Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(actors) { actor ->
-                        Card(onClick = { selected = actor }) {
-                            Column(Modifier.padding(12.dp)) {
-                                Text("@${actor.name}",
+            when {
+                tab == "Chat" || (tab == "Diskusi" &&
+                        topicId != null) -> {
+                    val list = currentMessages()
+                    val topic = currentTopic()
+                    if (topic != null) {
+                        Row(Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment =
+                                Alignment.CenterVertically) {
+                            TextButton(onClick = { topicId = null }) {
+                                Text("← Diskusi") }
+                            Column(Modifier.weight(1f)) {
+                                Text(topic.title,
                                     fontWeight = FontWeight.Bold)
-                                Text("${actor.role} · " +
-                                    if (actor.kind == "agent")
-                                        "agent 1 akun"
-                                    else "akun Muse")
+                                Text("Peserta: " +
+                                    if (topic.participantIds.isEmpty())
+                                        "semua agent"
+                                    else actors.filter {
+                                        it.id in topic.participantIds
+                                    }.joinToString(" · ") {
+                                        "@" + it.name },
+                                    style = MaterialTheme
+                                        .typography.bodySmall)
                             }
                         }
+                        ParticipantChips(actors,
+                            topic.participantIds.toSet()) { ids ->
+                            topic.participantIds = ids.toList()
+                            topics = topics.toList(); save()
+                        }
+                    }
+                    Row(Modifier.padding(horizontal = 12.dp),
+                        verticalAlignment =
+                            Alignment.CenterVertically) {
+                        Text("Total ≈" + list.sumOf {
+                            tokens(it.text) } +
+                            " token (estimasi)",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f))
+                        TextButton(onClick = {
+                            selecting = !selecting
+                            selectedIdx = emptySet()
+                        }) { Text(if (selecting) "Selesai"
+                                  else "Pilih pesan") }
+                        if (selecting) {
+                            TextButton(onClick = {
+                                selectedIdx = list.indices.toSet()
+                            }) { Text("Pilih semua") }
+                            TextButton(onClick = {
+                                val keep = list.filterIndexed {
+                                    i, _ -> i !in selectedIdx }
+                                if (topic != null)
+                                    topic.messages.apply {
+                                        clear(); addAll(keep) }
+                                else messages = keep
+                                topics = topics.toList()
+                                selecting = false
+                                selectedIdx = emptySet(); save()
+                            }) { Text("Hapus (${selectedIdx.size})") }
+                        }
+                    }
+                    LazyColumn(
+                        Modifier.weight(1f).padding(12.dp),
+                        verticalArrangement =
+                            Arrangement.spacedBy(10.dp)) {
+                        itemsIndexed(list) { index, message ->
+                            MessageCard(
+                                message = message,
+                                actor = actors.firstOrNull {
+                                    it.name == message.from },
+                                permit = permits.firstOrNull {
+                                    it.id == message.permissionId },
+                                selecting = selecting,
+                                checked = index in selectedIdx,
+                                onCheck = { checked ->
+                                    selectedIdx = if (checked)
+                                        selectedIdx + index
+                                    else selectedIdx - index
+                                },
+                                onReact = { emoji ->
+                                    if (emoji in message.reactions)
+                                        message.reactions.remove(emoji)
+                                    else message.reactions.add(emoji)
+                                    messages = messages.toList()
+                                    topics = topics.toList(); save()
+                                },
+                                onQuote = {
+                                    composer = "> ${message.from}: " +
+                                        message.text.take(80) + "\n"
+                                },
+                                onDecision = {
+                                    message.text.lines()
+                                        .map { it.trim() }
+                                        .filter {
+                                            it.isNotEmpty() &&
+                                            !it.startsWith("#") }
+                                        .take(10).forEach { line ->
+                                            val asg = actors
+                                                .firstOrNull {
+                                                    "@" + it.name
+                                                        .lowercase() in
+                                                        line.lowercase()
+                                                }?.name ?: ""
+                                            tasks = listOf(TaskItem(
+                                                line.take(140),
+                                                asg)) + tasks
+                                        }
+                                    save()
+                                    status =
+                                        "Keputusan dijadikan tugas."
+                                },
+                                onPermit = { decision ->
+                                    val request = permits
+                                        .firstOrNull {
+                                            it.id ==
+                                                message.permissionId }
+                                    if (request != null &&
+                                            request.decision == null) {
+                                        request.decision = decision
+                                        if (decision == "selamanya")
+                                            grants = grants + Grant(
+                                                request.actorId,
+                                                request.actorName,
+                                                request.what)
+                                        permits = permits.toList()
+                                        save()
+                                        val label = when (decision) {
+                                            "sekali" ->
+                                                "DIIZINKAN SEKALI"
+                                            "selamanya" ->
+                                                "DIIZINKAN SELAMANYA"
+                                            else -> "DITOLAK"
+                                        }
+                                        val keepTopic = topicId
+                                        topicId = request.topicId
+                                        sendText(
+                                            "@${request.actorName} " +
+                                            "[Keputusan izin: $label] " +
+                                            "untuk membagikan: " +
+                                            "${request.what}. " +
+                                            if (decision == "tolak")
+                                                "Jangan bagikan."
+                                            else
+                                                "Silakan bagikan sekarang.",
+                                            null)
+                                        topicId = keepTopic
+                                    }
+                                },
+                            )
+                        }
+                    }
+                    MentionBar(composer, actors, currentTopic()) {
+                        composer = it
+                    }
+                    pendingAttach?.let { attach ->
+                        Row(Modifier.padding(horizontal = 12.dp),
+                            verticalAlignment =
+                                Alignment.CenterVertically) {
+                            Text("📎 ${attach.name}",
+                                Modifier.weight(1f))
+                            TextButton(onClick = {
+                                pendingAttach = null
+                            }) { Text("Batal") }
+                        }
+                    }
+                    Row(Modifier.padding(12.dp),
+                        horizontalArrangement =
+                            Arrangement.spacedBy(8.dp),
+                        verticalAlignment =
+                            Alignment.CenterVertically) {
+                        OutlinedButton(onClick = {
+                            attachLauncher.launch("*/*")
+                        }) { Text("+") }
+                        OutlinedTextField(
+                            value = composer,
+                            onValueChange = { composer = it },
+                            placeholder = {
+                                Text("Pesan… @agent, @akun, @all")
+                            },
+                            modifier = Modifier.weight(1f))
+                        Button(enabled = !busy, onClick = {
+                            val text = composer.trim()
+                            val attach = pendingAttach
+                            composer = ""; pendingAttach = null
+                            sendText(text, attach)
+                        }) { Text("Kirim") }
+                    }
+                }
+                tab == "Diskusi" -> {
+                    var newTitle by remember { mutableStateOf("") }
+                    var newParts by remember {
+                        mutableStateOf(setOf<String>()) }
+                    LazyColumn(
+                        Modifier.weight(1f).padding(12.dp),
+                        verticalArrangement =
+                            Arrangement.spacedBy(8.dp)) {
+                        items(topics) { topic ->
+                            Card(onClick = { topicId = topic.id }) {
+                                Column(Modifier.padding(12.dp)) {
+                                    Text(topic.title,
+                                        fontWeight = FontWeight.Bold)
+                                    Text("${topic.messages.size} pesan · " +
+                                        if (topic.participantIds
+                                                .isEmpty())
+                                            "semua peserta"
+                                        else "${topic.participantIds.size} peserta",
+                                        style = MaterialTheme
+                                            .typography.bodySmall)
+                                    topic.messages.lastOrNull()?.let {
+                                        Text("${it.from}: " +
+                                            it.text.take(120),
+                                            style = MaterialTheme
+                                                .typography.bodySmall)
+                                    }
+                                    TextButton(onClick = {
+                                        topics = topics - topic
+                                        save()
+                                    }) { Text("Hapus topik") }
+                                }
+                            }
+                        }
+                    }
+                    Text("Peserta forum (kosong = semua):",
+                        Modifier.padding(horizontal = 12.dp),
+                        style = MaterialTheme.typography.bodySmall)
+                    ParticipantChips(actors, newParts) {
+                        newParts = it }
+                    Row(Modifier.padding(12.dp),
+                        horizontalArrangement =
+                            Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(newTitle,
+                            { newTitle = it },
+                            label = { Text("Topik baru…") },
+                            modifier = Modifier.weight(1f))
+                        Button(enabled = newTitle.isNotBlank(),
+                            onClick = {
+                                topics = listOf(Topic(
+                                    System.currentTimeMillis()
+                                        .toString(),
+                                    newTitle.trim(),
+                                    participantIds =
+                                        newParts.toList())) + topics
+                                newTitle = ""; newParts = emptySet()
+                                save()
+                            }) { Text("+ Topik") }
+                    }
+                }
+                tab == "Tugas" -> {
+                    var newTask by remember { mutableStateOf("") }
+                    var assignee by remember { mutableStateOf("") }
+                    LazyColumn(
+                        Modifier.weight(1f).padding(12.dp),
+                        verticalArrangement =
+                            Arrangement.spacedBy(8.dp)) {
+                        val groups = tasks.groupBy { it.assignee }
+                        groups.forEach { (name, items) ->
+                            item {
+                                Text(if (name.isEmpty())
+                                    "Belum ditugaskan"
+                                    else "Tugas @$name",
+                                    fontWeight = FontWeight.Bold)
+                            }
+                            items(items) { task ->
+                                Card {
+                                    Row(Modifier.padding(8.dp),
+                                        verticalAlignment =
+                                            Alignment.CenterVertically) {
+                                        Checkbox(task.done, {
+                                            task.done = it
+                                            tasks = tasks.toList()
+                                            save()
+                                        })
+                                        Text(task.title,
+                                            Modifier.weight(1f))
+                                        if (task.assignee.isNotEmpty() &&
+                                                !task.done)
+                                            TextButton(onClick = {
+                                                tab = "Chat"
+                                                sendText(
+                                                    "@${task.assignee} " +
+                                                    "Tugas untukmu: " +
+                                                    "${task.title}. " +
+                                                    "Kerjakan sesuai job " +
+                                                    "kamu; kalau butuh " +
+                                                    "bantuan sebut @nama.",
+                                                    null)
+                                            }) { Text("Kirim") }
+                                        TextButton(onClick = {
+                                            tasks = tasks - task; save()
+                                        }) { Text("Hapus") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Row(Modifier.padding(12.dp),
+                        horizontalArrangement =
+                            Arrangement.spacedBy(8.dp),
+                        verticalAlignment =
+                            Alignment.CenterVertically) {
+                        OutlinedTextField(newTask, { newTask = it },
+                            label = { Text("Tugas baru…") },
+                            modifier = Modifier.weight(1f))
+                        Column {
+                            actors.forEach { actor ->
+                                TextButton(onClick = {
+                                    assignee = actor.name
+                                }) {
+                                    Text((if (assignee == actor.name)
+                                        "✓ " else "") +
+                                        "@" + actor.name)
+                                }
+                            }
+                        }
+                        Button(enabled = newTask.isNotBlank(),
+                            onClick = {
+                                tasks = listOf(TaskItem(
+                                    newTask.trim(), assignee)) + tasks
+                                newTask = ""; save()
+                            }) { Text("Tambah") }
+                    }
+                }
+                tab == "Kru" -> {
+                    LazyColumn(
+                        Modifier.weight(1f).padding(12.dp),
+                        verticalArrangement =
+                            Arrangement.spacedBy(10.dp)) {
+                        items(actors.filter {
+                            it.kind == "account" }) { account ->
+                            val agents = actors.filter {
+                                it.kind == "agent" &&
+                                it.accountId == account.id }
+                            Card {
+                                Column(Modifier.padding(12.dp),
+                                    verticalArrangement =
+                                        Arrangement.spacedBy(8.dp)) {
+                                    ActorRow(account, agents.size,
+                                        agents.count {
+                                            it.parkedUrl != null })
+                                    ActorButtons(account,
+                                        onOpen = { selected = account },
+                                        onPark = {
+                                            scope.launch {
+                                                parkActor(account,
+                                                    webView(account)) {
+                                                    status = it
+                                                    actors =
+                                                        actors.toList()
+                                                    save()
+                                                }
+                                            }
+                                        },
+                                        onFix = {
+                                            scope.launch {
+                                                fixActor(account,
+                                                    webView(account)) {
+                                                    status = it
+                                                    actors =
+                                                        actors.toList()
+                                                    save()
+                                                }
+                                            }
+                                        },
+                                        onJob = { job ->
+                                            account.job = job
+                                            actors = actors.toList()
+                                            save()
+                                        },
+                                        onPhoto = null)
+                                    agents.forEach { agent ->
+                                        Card {
+                                            Column(
+                                                Modifier.padding(12.dp),
+                                                verticalArrangement =
+                                                    Arrangement
+                                                        .spacedBy(8.dp)) {
+                                                ActorRow(agent, null, null)
+                                                ActorButtons(agent,
+                                                    onOpen = {
+                                                        selected = agent
+                                                    },
+                                                    onPark = {
+                                                        scope.launch {
+                                                            parkActor(
+                                                                agent,
+                                                                webView(
+                                                                    agent)) {
+                                                                status = it
+                                                                actors =
+                                                                    actors
+                                                                        .toList()
+                                                                save()
+                                                            }
+                                                        }
+                                                    },
+                                                    onFix = {
+                                                        scope.launch {
+                                                            fixActor(
+                                                                agent,
+                                                                webView(
+                                                                    agent)) {
+                                                                status = it
+                                                                actors =
+                                                                    actors
+                                                                        .toList()
+                                                                save()
+                                                            }
+                                                        }
+                                                    },
+                                                    onJob = { job ->
+                                                        agent.job = job
+                                                        actors =
+                                                            actors.toList()
+                                                        save()
+                                                    },
+                                                    onPhoto = {
+                                                        photoActor = agent
+                                                        photoLauncher
+                                                            .launch("image/*")
+                                                    })
+                                            }
+                                        }
+                                    }
+                                    OutlinedButton(onClick = {
+                                        addKind = "agent"
+                                        addAccountId = account.id
+                                    }) {
+                                        Text("+ Tambah agent di akun ini")
+                                    }
+                                }
+                            }
+                        }
+                        item {
+                            Button(onClick = {
+                                addKind = "account"
+                                addAccountId = null
+                            }) { Text("+ Tambah Akun") }
+                        }
+                        if (grants.isNotEmpty()) {
+                            item {
+                                Text("Izin berbagi selamanya",
+                                    fontWeight = FontWeight.Bold)
+                            }
+                            items(grants) { grant ->
+                                Card {
+                                    Row(Modifier.padding(12.dp),
+                                        verticalAlignment =
+                                            Alignment.CenterVertically) {
+                                        Text("@${grant.actorName}: " +
+                                            grant.what,
+                                            Modifier.weight(1f))
+                                        TextButton(onClick = {
+                                            grants = grants - grant
+                                            save()
+                                        }) { Text("Cabut") }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                tab == "Plugin" -> {
+                    var pluginActor by remember {
+                        mutableStateOf(actors.firstOrNull {
+                            it.kind == "agent" }?.name ?: "") }
+                    LazyColumn(
+                        Modifier.weight(1f).padding(12.dp),
+                        verticalArrangement =
+                            Arrangement.spacedBy(8.dp)) {
+                        item {
+                            Text("Plugin/konektor aslinya milik akun " +
+                                "Muse masing-masing; katalog ini " +
+                                "jalan pintas perintah relay.",
+                                style = MaterialTheme
+                                    .typography.bodySmall)
+                            Row(Modifier.horizontalScroll(
+                                rememberScrollState())) {
+                                actors.forEach { actor ->
+                                    FilterChip(
+                                        selected =
+                                            pluginActor == actor.name,
+                                        onClick = {
+                                            pluginActor = actor.name
+                                        },
+                                        label = {
+                                            Text("@${actor.name}")
+                                        })
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                            }
+                            OutlinedButton(onClick = {
+                                selected = actors.firstOrNull {
+                                    it.name == pluginActor }
+                            }) {
+                                Text("Buka jendela akun " +
+                                    "(hubungkan konektor/izin)")
+                            }
+                        }
+                        items(PLUGINS) { plugin ->
+                            Card {
+                                Column(Modifier.padding(12.dp),
+                                    verticalArrangement =
+                                        Arrangement.spacedBy(6.dp)) {
+                                    Text(plugin.first,
+                                        fontWeight = FontWeight.Bold)
+                                    Text(plugin.second,
+                                        style = MaterialTheme
+                                            .typography.bodySmall)
+                                    plugin.third.forEach { command ->
+                                        OutlinedButton(onClick = {
+                                            tab = "Chat"
+                                            sendText("@$pluginActor " +
+                                                command + ".", null)
+                                        }) { Text(command) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    var preview by remember { mutableStateOf(true) }
+                    Row(Modifier.padding(horizontal = 12.dp)) {
+                        FilterChip(preview, { preview = true },
+                            label = { Text("Pratinjau") })
+                        Spacer(Modifier.width(6.dp))
+                        FilterChip(!preview, { preview = false },
+                            label = { Text("Tulis") })
+                        Spacer(Modifier.weight(1f))
+                        Text("${notes.split(Regex("\\s+"))
+                            .count { it.isNotEmpty() }} kata · " +
+                            "≈${tokens(notes)} token (estimasi)",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (preview) {
+                        Column(Modifier.weight(1f).padding(12.dp)
+                            .verticalScroll(rememberScrollState())) {
+                            MarkdownText(notes)
+                        }
+                    } else {
+                        OutlinedTextField(notes, {
+                            notes = it; save()
+                        }, modifier = Modifier.weight(1f)
+                            .fillMaxWidth().padding(12.dp))
+                    }
+                    Button(onClick = {
+                        val clipboard = context.getSystemService(
+                            ClipboardManager::class.java)
+                        clipboard.setPrimaryClip(
+                            ClipData.newPlainText("catatan", notes))
+                        status = "Catatan tersalin."
+                    }, modifier = Modifier.padding(12.dp)) {
+                        Text("Salin catatan")
                     }
                 }
             }
         }
     }
+
 
     selected?.let { actor ->
         AlertDialog(
             onDismissRequest = { selected = null },
             title = { Text(actor.name) },
             text = {
-                AndroidView(
-                    factory = { webView(actor) },
-                    modifier = Modifier.fillMaxWidth()
-                        .height(520.dp),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { selected = null }) {
-                    Text("Tutup")
-                }
-            },
-        )
-    }
-
-    if (showGuide) {
-        AlertDialog(
-            onDismissRequest = { showGuide = false },
-            title = { Text("Panduan Muse Group") },
-            text = {
-                Text("Konsep: banyak akun Muse asli dalam satu " +
-                    "grup; tiap akun login sendiri, aplikasi tidak " +
-                    "melihat password.\n\n" +
-                    "1. Tambah Akun, pemilik login di jendelanya.\n" +
-                    "2. + Agent (1 akun) untuk banyak agent dalam " +
-                    "satu akun (@Arsitek, @Engineer, @QA).\n" +
-                    "3. @nama / @all di chat grup; router anti-loop " +
-                    "meneruskan @mention antar-anggota.\n" +
-                    "4. Semua sesi tersimpan di perangkat ini — " +
-                    "perlakukan seperti perangkat bersama yang " +
-                    "dipercaya.")
-            },
-            confirmButton = {
-                TextButton(onClick = { showGuide = false }) {
-                    Text("Tutup")
-                }
-            },
-        )
-    }
-
-    addKind?.let { kind ->
-        var name by remember { mutableStateOf("") }
-        var role by remember { mutableStateOf("") }
-        var persona by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { addKind = null },
-            title = {
-                Text(if (kind == "agent") "Tambah Agent (1 akun)"
-                     else "Tambah Akun Muse")
-            },
-            text = {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(name, { name = it },
-                        label = { Text("Nama (@mention)") })
-                    OutlinedTextField(role, { role = it },
-                        label = { Text("Peran") })
-                    if (kind == "agent") {
-                        OutlinedTextField(persona, { persona = it },
-                            label = { Text("Persona/tugas") })
+                Column {
+                    AndroidView(factory = { webView(actor) },
+                        modifier = Modifier.fillMaxWidth()
+                            .height(520.dp))
+                    Text(if (actor.parkedUrl != null)
+                        "Terparkir di side chat grup ✓"
+                        else "Belum parkir: buat/buka side chat " +
+                            "khusus grup, lalu Parkir. Relay tidak " +
+                            "akan masuk obrolan utama.",
+                        style = MaterialTheme.typography.bodySmall)
+                    Button(onClick = {
+                        scope.launch {
+                            parkActor(actor, webView(actor)) {
+                                status = it
+                                actors = actors.toList(); save()
+                            }
+                        }
+                    }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Parkir di chat ini")
                     }
                 }
             },
             confirmButton = {
-                TextButton(
-                    enabled = name.isNotBlank(),
-                    onClick = {
-                        val slug = name.lowercase()
-                            .replace(Regex("[^a-z0-9]+"), "-") +
-                            "-" + (System.currentTimeMillis() % 100000)
-                        actors = actors + if (kind == "agent") {
-                            val account = actors.first {
-                                it.kind == "account"
-                            }
-                            Actor("agent-$slug", name,
-                                role.ifEmpty { "Anggota tim" },
-                                "agent", account.id, persona)
-                        } else {
-                            Actor(slug, name,
-                                role.ifEmpty { "Anggota" },
-                                "account", slug)
-                        }
-                        save()
-                        addKind = null
-                    },
-                ) { Text("Tambah") }
+                TextButton(onClick = { selected = null }) {
+                    Text("Tutup") }
+            })
+    }
+    addKind?.let { kind ->
+        var name by remember { mutableStateOf("") }
+        var role by remember { mutableStateOf("") }
+        var job by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { addKind = null },
+            title = { Text(if (kind == "agent")
+                "Tambah Agent (1 akun)" else "Tambah Akun Muse") },
+            text = {
+                Column(verticalArrangement =
+                    Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(name, { name = it },
+                        label = { Text("Nama (@mention)") })
+                    OutlinedTextField(role, { role = it },
+                        label = { Text("Peran") })
+                    OutlinedTextField(job, { job = it },
+                        label = { Text("Job description") })
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = name.isNotBlank(), onClick = {
+                    val slug = name.lowercase()
+                        .replace(Regex("[^a-z0-9]+"), "-") + "-" +
+                        (System.currentTimeMillis() % 100000)
+                    actors = actors + if (kind == "agent") {
+                        val accountId = addAccountId ?: actors
+                            .first { it.kind == "account" }.id
+                        Actor("agent-$slug", name,
+                            role.ifEmpty { "Anggota tim" },
+                            "agent", accountId,
+                            job = job.ifEmpty { role })
+                    } else Actor(slug, name,
+                        role.ifEmpty { "Anggota" },
+                        "account", slug,
+                        job = job.ifEmpty { role })
+                    save(); addKind = null
+                }) { Text("Tambah") }
             },
             dismissButton = {
                 TextButton(onClick = { addKind = null }) {
-                    Text("Batal")
-                }
-            },
-        )
+                    Text("Batal") }
+            })
     }
 }
 
-private fun loadActors(
-    prefs: android.content.SharedPreferences,
-): List<Actor> {
-    val raw = prefs.getString("actors", null)
-    if (raw != null) {
-        runCatching {
-            val array = JSONArray(raw)
-            return List(array.length()) { i ->
-                val o = array.getJSONObject(i)
-                Actor(o.getString("id"), o.getString("name"),
-                    o.getString("role"), o.getString("kind"),
-                    o.getString("accountId"),
-                    o.optString("persona"))
+suspend fun parkActor(actor: Actor, view: WebView,
+                      report: (String) -> Unit) {
+    val url = view.url ?: ""
+    val uri = Uri.parse(url)
+    if (uri.host != "muse.ai" || uri.path == "/" ||
+            uri.path.isNullOrEmpty()) {
+        report("Belum bisa parkir: halaman ini masih obrolan " +
+            "utama. Buat/buka side chat khusus @${actor.name}, " +
+            "lalu Parkir lagi.")
+        return
+    }
+    actor.parkedUrl = url
+    actor.health = "login ✓ · parkir ✓ · composer diperiksa saat relay"
+    report("@${actor.name} terparkir di side chat grup ✓")
+}
+
+suspend fun fixActor(actor: Actor, view: WebView,
+                     report: (String) -> Unit) {
+    val parked = actor.parkedUrl
+    if (parked == null) {
+        report("Belum parkir — buka jendela @${actor.name}, " +
+            "buat side chat khusus grup, lalu Parkir.")
+        return
+    }
+    view.loadUrl(parked)
+    delay(3500)
+    view.js(RELAY_JS)
+    val composer = view.js(
+        "!!(window.__mgComposer && window.__mgComposer())")
+    actor.health = "login ✓ · parkir ✓ · composer " +
+        if (composer == "true") "✓ kalibrasi siap" else "✗"
+    report("Perbaiki @${actor.name}: ${actor.health}")
+}
+
+@Composable
+fun ActorAvatar(actor: Actor?) {
+    val context = LocalContext.current
+    val bitmap = remember(actor?.photoUri) {
+        actor?.photoUri?.let { uri ->
+            runCatching {
+                context.contentResolver.openInputStream(
+                    Uri.parse(uri))?.use {
+                    BitmapFactory.decodeStream(it)
+                }
+            }.getOrNull()
+        }
+    }
+    if (bitmap != null) {
+        Image(bitmap.asImageBitmap(), contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(38.dp).clip(CircleShape))
+    } else {
+        Box(Modifier.size(38.dp).clip(CircleShape)
+            .background(Color(0xFF6366F1)),
+            contentAlignment = Alignment.Center) {
+            Text(actor?.name?.take(1)?.uppercase() ?: "?",
+                color = Color.White, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+@Composable
+fun ActorRow(actor: Actor, agentCount: Int?, parkedCount: Int?) {
+    Row(verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        ActorAvatar(actor)
+        Column {
+            Text("@${actor.name}", fontWeight = FontWeight.Bold)
+            Text(actor.role + " · " +
+                if (actor.kind == "agent")
+                    if (actor.parkedUrl != null)
+                        "parkir side chat ✓" else "belum parkir ⚠️"
+                else "ketua akun" +
+                    (agentCount?.let {
+                        " · $it agent · parkir " +
+                            "${parkedCount ?: 0}/$it"
+                    } ?: ""),
+                style = MaterialTheme.typography.bodySmall)
+            Text("Job: " + actor.job.ifEmpty {
+                actor.persona.ifEmpty { actor.role } },
+                style = MaterialTheme.typography.bodySmall)
+            if (actor.health.isNotEmpty())
+                Text("Status siap: ${actor.health}",
+                    style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
+fun ActorButtons(actor: Actor, onOpen: () -> Unit,
+                 onPark: () -> Unit, onFix: () -> Unit,
+                 onJob: (String) -> Unit,
+                 onPhoto: (() -> Unit)?) {
+    var editingJob by remember { mutableStateOf(false) }
+    Row(Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        OutlinedButton(onClick = onOpen) { Text("Buka jendela") }
+        OutlinedButton(onClick = onPark) {
+            Text("Parkir di chat ini") }
+        OutlinedButton(onClick = onFix) {
+            Text("Perbaiki / Kalibrasi") }
+        OutlinedButton(onClick = { editingJob = true }) {
+            Text("Atur job") }
+        if (onPhoto != null)
+            OutlinedButton(onClick = onPhoto) { Text("Foto") }
+        else Text("Foto mengikuti akun Muse",
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(top = 12.dp))
+    }
+    if (editingJob) {
+        var job by remember {
+            mutableStateOf(actor.job.ifEmpty { actor.persona }) }
+        AlertDialog(onDismissRequest = { editingJob = false },
+            title = { Text("Job @${actor.name}") },
+            text = {
+                Column {
+                    OutlinedTextField(job, { job = it },
+                        label = { Text("Job description") })
+                    Text("Agent hanya bekerja sesuai job; di luar " +
+                        "job wajib minta bantuan @nama.",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onJob(job); editingJob = false
+                }) { Text("Simpan") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingJob = false }) {
+                    Text("Batal") }
+            })
+    }
+}
+
+@Composable
+fun ParticipantChips(actors: List<Actor>, selected: Set<String>,
+                     onChange: (Set<String>) -> Unit) {
+    Row(Modifier.horizontalScroll(rememberScrollState())
+        .padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        actors.forEach { actor ->
+            FilterChip(
+                selected = actor.id in selected,
+                onClick = {
+                    onChange(if (actor.id in selected)
+                        selected - actor.id else selected + actor.id)
+                },
+                label = { Text("@${actor.name}") })
+        }
+    }
+}
+
+@Composable
+fun MentionBar(composer: String, actors: List<Actor>,
+               topic: Topic?, onInsert: (String) -> Unit) {
+    val token = composer.split(" ").lastOrNull() ?: return
+    if (!token.startsWith("@")) return
+    val query = token.drop(1).lowercase()
+    val pool = if (topic != null &&
+            topic.participantIds.isNotEmpty())
+        actors.filter { it.id in topic.participantIds } else actors
+    Row(Modifier.horizontalScroll(rememberScrollState())
+        .padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        pool.filter { it.name.lowercase().startsWith(query) }
+            .forEach { actor ->
+                FilterChip(selected = false, onClick = {
+                    val parts = composer.split(" ")
+                        .dropLast() + "@${actor.name}"
+                    onInsert(parts.joinToString(" ") + " ")
+                }, label = {
+                    Row(verticalAlignment =
+                        Alignment.CenterVertically) {
+                        ActorAvatar(actor)
+                        Spacer(Modifier.width(6.dp))
+                        Text("@${actor.name} · ${actor.role}")
+                    }
+                })
+            }
+        if ("all".startsWith(query)) {
+            FilterChip(selected = false, onClick = {
+                val parts = composer.split(" ").dropLast() + "@all"
+                onInsert(parts.joinToString(" ") + " ")
+            }, label = { Text("@all — semua") })
+        }
+    }
+}
+
+@Composable
+fun MessageCard(message: GroupMessage, actor: Actor?,
+                permit: Permit?, selecting: Boolean,
+                checked: Boolean, onCheck: (Boolean) -> Unit,
+                onReact: (String) -> Unit, onQuote: () -> Unit,
+                onDecision: () -> Unit,
+                onPermit: (String) -> Unit) {
+    val context = LocalContext.current
+    Card(colors = CardDefaults.cardColors(
+        containerColor = if (message.from == "Boss")
+            MaterialTheme.colorScheme.primaryContainer
+            else MaterialTheme.colorScheme.surfaceVariant)) {
+        Column(Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (selecting) Checkbox(checked, onCheck)
+                ActorAvatar(actor)
+                Column {
+                    Text(message.from, fontWeight = FontWeight.Bold)
+                    Text(stamp(message.at) +
+                        " · ≈${tokens(message.text)} token (estimasi)",
+                        style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            message.attachmentUri?.let { uri ->
+                val bitmap = remember(uri) {
+                    runCatching {
+                        context.contentResolver.openInputStream(
+                            Uri.parse(uri))?.use {
+                            BitmapFactory.decodeStream(it)
+                        }
+                    }.getOrNull()
+                }
+                if (bitmap != null) Image(
+                    bitmap.asImageBitmap(),
+                    contentDescription = message.attachmentName,
+                    modifier = Modifier.fillMaxWidth()
+                        .heightIn(max = 280.dp)
+                        .clip(RoundedCornerShape(14.dp)),
+                    contentScale = ContentScale.Crop)
+                else if (message.attachmentName != null)
+                    Text("📎 ${message.attachmentName}")
+            } ?: message.attachmentName?.let {
+                Text("📎 $it")
+            }
+            MarkdownText(message.text)
+            if (message.reactions.isNotEmpty())
+                Text(message.reactions.joinToString(" "))
+            if (permit != null) {
+                Card(colors = CardDefaults.cardColors(
+                    containerColor =
+                        MaterialTheme.colorScheme.tertiaryContainer)) {
+                    Column(Modifier.padding(12.dp),
+                        verticalArrangement =
+                            Arrangement.spacedBy(8.dp)) {
+                        Text("Izin berbagi",
+                            fontWeight = FontWeight.Bold)
+                        Text("@${permit.actorName} mau membagikan " +
+                            "ke grup: ${permit.what}")
+                        if (permit.decision != null)
+                            Text(permit.decision!!,
+                                fontWeight = FontWeight.Bold)
+                        else Row(horizontalArrangement =
+                            Arrangement.spacedBy(6.dp)) {
+                            Button(onClick = {
+                                onPermit("sekali") }) {
+                                Text("Izinkan Sekali") }
+                            OutlinedButton(onClick = {
+                                onPermit("selamanya") }) {
+                                Text("Selamanya") }
+                            OutlinedButton(onClick = {
+                                onPermit("tolak") }) {
+                                Text("Tolak") }
+                        }
+                    }
+                }
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("👍", "❤️", "🔥", "✅", "👀").forEach { emoji ->
+                    TextButton(onClick = { onReact(emoji) }) {
+                        Text(emoji) }
+                }
+                TextButton(onClick = onQuote) {
+                    Text("Balas kutip") }
+                TextButton(onClick = onDecision) {
+                    Text("Keputusan jadi tugas") }
             }
         }
     }
-    return listOf(
-        Actor("scout", "Scout", "Koordinator", "account", "scout"),
-        Actor("agent-arsitek", "Arsitek", "Desain & arsitektur",
-            "agent", "scout", "Fokus rancangan dan keputusan desain."),
-        Actor("agent-engineer", "Engineer", "Implementasi",
-            "agent", "scout", "Fokus menulis dan memperbaiki kode."),
-        Actor("agent-qa", "QA", "Pengujian",
-            "agent", "scout", "Fokus menguji dan mencari bug."),
-    )
 }
 
-private fun loadMessages(
-    prefs: android.content.SharedPreferences,
-): List<GroupMessage> {
-    val raw = prefs.getString("messages", null) ?: return emptyList()
+@Composable
+fun MarkdownText(text: String) {
+    val context = LocalContext.current
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        val lines = text.lines()
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i]
+            val trimmed = line.trim()
+            when {
+                trimmed.startsWith("```") -> {
+                    val lang = trimmed.drop(3).trim()
+                        .ifEmpty { "kode" }
+                    val code = StringBuilder()
+                    i++
+                    while (i < lines.size &&
+                            !lines[i].trim().startsWith("```")) {
+                        code.appendLine(lines[i]); i++
+                    }
+                    val joined = code.toString().trimEnd()
+                    Card(colors = CardDefaults.cardColors(
+                        containerColor = Color(0xFF111827))) {
+                        Column(Modifier.padding(10.dp)) {
+                            Row(verticalAlignment =
+                                Alignment.CenterVertically) {
+                                Text(lang.uppercase(),
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f))
+                                TextButton(onClick = {
+                                    val clipboard = context
+                                        .getSystemService(
+                                            ClipboardManager::class.java)
+                                    clipboard.setPrimaryClip(
+                                        ClipData.newPlainText(
+                                            "kode", joined))
+                                }) { Text("Salin") }
+                            }
+                            Text(joined, color = Color.White,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier
+                                    .horizontalScroll(
+                                        rememberScrollState()))
+                        }
+                    }
+                }
+                trimmed.startsWith("|") && i + 1 < lines.size &&
+                        lines[i + 1].contains("---") -> {
+                    val rows = mutableListOf<List<String>>()
+                    rows.add(cells(trimmed)); i += 2
+                    while (i < lines.size &&
+                            lines[i].trim().startsWith("|")) {
+                        rows.add(cells(lines[i])); i++
+                    }
+                    Column(Modifier.horizontalScroll(
+                        rememberScrollState())) {
+                        rows.forEachIndexed { index, row ->
+                            Row {
+                                row.forEach { cell ->
+                                    Text(inlineStrip(cell),
+                                        fontWeight = if (index == 0)
+                                            FontWeight.Bold
+                                            else FontWeight.Normal,
+                                        modifier = Modifier
+                                            .padding(6.dp)
+                                            .widthIn(min = 90.dp))
+                                }
+                            }
+                        }
+                    }
+                    continue
+                }
+                trimmed.startsWith("#") -> {
+                    val level = trimmed.takeWhile { it == '#' }.length
+                    Text(inlineStrip(trimmed.drop(level).trim()),
+                        style = when (level) {
+                            1 -> MaterialTheme.typography.titleLarge
+                            2 -> MaterialTheme.typography.titleMedium
+                            else -> MaterialTheme.typography.titleSmall
+                        }, fontWeight = FontWeight.Bold)
+                }
+                trimmed == "---" || trimmed == "***" ->
+                    HorizontalDivider()
+                trimmed.startsWith("> ") -> Text(
+                    inlineStrip(trimmed.drop(2)),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                trimmed.startsWith("- ") ||
+                        trimmed.startsWith("* ") ->
+                    Text("• " + inlineStrip(trimmed.drop(2)))
+                trimmed.isNotEmpty() ->
+                    Text(inlineStrip(trimmed))
+            }
+            i++
+        }
+    }
+}
+
+fun cells(row: String): List<String> = row.trim()
+    .trim('|').split("|").map { it.trim() }
+
+fun inlineStrip(text: String): String = text
+    .replace(Regex("\\*\\*([^*]+)\\*\\*"), "$1")
+    .replace(Regex("~~([^~]+)~~"), "$1")
+    .replace(Regex("\\*([^*]+)\\*"), "$1")
+    .replace(Regex("`([^`]+)`"), "$1")
+
+fun queryName(context: Context, uri: Uri): String {
+    var name = "file"
+    context.contentResolver.query(uri, null, null, null, null)
+        ?.use { cursor ->
+            val index = cursor.getColumnIndex(
+                OpenableColumns.DISPLAY_NAME)
+            if (index >= 0 && cursor.moveToFirst())
+                name = cursor.getString(index) ?: name
+        }
+    return name
+}
+
+val PLUGINS = listOf(
+    Triple("GitHub", "Repo, commit, Actions, push", listOf(
+        "cek repo GitHub kita dan status Actions terakhir",
+        "perbaiki error build terakhir lalu push ulang, pantau sampai hijau",
+        "review kode terakhir sesuai job kamu")),
+    Triple("Gmail", "Baca, cari, balas email", listOf(
+        "cek email penting hari ini dan rangkum",
+        "cari email tentang topik berikutnya")),
+    Triple("Kalender", "Jadwal dan pengingat", listOf(
+        "cek jadwal hari ini",
+        "buatkan pengingat sesuai pesan berikutku")),
+    Triple("Drive & Docs", "File dan dokumen", listOf(
+        "cari file tentang topik berikutnya",
+        "buatkan dokumen sesuai arahan berikutku")),
+    Triple("Browser", "Riset dan cek situs live", listOf(
+        "riset web tentang topik berikutnya, sertakan sumber",
+        "buka dan cek situs yang kusebut berikutnya")),
+    Triple("Komputer & File", "Terminal, file, bangun aplikasi",
+        listOf("bangun fitur sesuai arahan berikutku",
+            "cek file proyek dan laporkan kondisinya")),
+    Triple("Skill", "Skill khusus agent", listOf(
+        "skill apa saja yang kamu punya untuk job kamu?")),
+    Triple("VPS / SSH", "Server dan deploy", listOf(
+        "cek kondisi server/VPS kita",
+        "deploy versi terbaru sesuai arahan berikutku")),
+    Triple("Media", "Gambar, video, audio", listOf(
+        "buatkan gambar sesuai deskripsi berikutku",
+        "buatkan podcast tentang topik berikutnya")),
+    Triple("Memory", "Ingatan pemilik akun", listOf(
+        "ingat hal yang kusebut berikutnya",
+        "apa yang kamu ingat tentang proyek ini? Minta izin " +
+            "dulu sebelum membagikan info pribadi")),
+)
+
+fun messagesJson(list: List<GroupMessage>): String =
+    JSONArray().apply {
+        list.forEach { m -> put(JSONObject()
+            .put("from", m.from).put("text", m.text)
+            .put("at", m.at)
+            .put("attachmentName",
+                m.attachmentName ?: JSONObject.NULL)
+            .put("attachmentUri",
+                m.attachmentUri ?: JSONObject.NULL)
+            .put("permissionId",
+                m.permissionId ?: JSONObject.NULL)
+            .put("reactions", JSONArray(m.reactions))) }
+    }.toString()
+
+fun parseMessages(raw: String?): List<GroupMessage> {
+    if (raw == null) return emptyList()
     return runCatching {
         val array = JSONArray(raw)
         List(array.length()) { i ->
             val o = array.getJSONObject(i)
-            GroupMessage(o.getString("from"), o.getString("text"))
+            GroupMessage(o.getString("from"), o.getString("text"),
+                o.optLong("at", System.currentTimeMillis()),
+                o.optString("attachmentName").ifEmpty { null },
+                o.optString("attachmentUri").ifEmpty { null },
+                o.optString("permissionId").ifEmpty { null },
+                runCatching {
+                    val r = o.getJSONArray("reactions")
+                    MutableList(r.length()) { r.optString(it) }
+                }.getOrDefault(mutableListOf()))
         }
     }.getOrDefault(emptyList())
 }
+
+private fun loadActors(
+    prefs: android.content.SharedPreferences): List<Actor> {
+    val raw = prefs.getString("actors", null)
+    if (raw != null) runCatching {
+        val array = JSONArray(raw)
+        return List(array.length()) { i ->
+            val o = array.getJSONObject(i)
+            Actor(o.getString("id"), o.getString("name"),
+                o.getString("role"), o.getString("kind"),
+                o.getString("accountId"), o.optString("persona"),
+                o.optString("job"),
+                o.optString("parkedUrl").ifEmpty { null },
+                o.optString("photoUri").ifEmpty { null })
+        }
+    }
+    return listOf(
+        Actor("scout", "Scout", "Koordinator", "account", "scout",
+            job = "Koordinator grup: membagi tugas, merangkum " +
+                "hasil, memastikan keputusan akhir jelas."),
+        Actor("agent-arsitek", "Arsitek", "Desain & arsitektur",
+            "agent", "scout",
+            job = "Desain & arsitektur: rancangan dan keputusan " +
+                "desain. Bukan menulis kode produksi."),
+        Actor("agent-engineer", "Engineer", "Implementasi",
+            "agent", "scout",
+            job = "Implementasi: menulis dan memperbaiki kode " +
+                "sesuai rancangan."),
+        Actor("agent-qa", "QA", "Pengujian", "agent", "scout",
+            job = "Pengujian: menguji, mencari bug, " +
+                "memverifikasi perbaikan."),
+    )
+}
+
+private fun loadMessages(
+    prefs: android.content.SharedPreferences): List<GroupMessage> =
+    parseMessages(prefs.getString("messages", null))
+
+private fun loadTopics(
+    prefs: android.content.SharedPreferences): List<Topic> {
+    val raw = prefs.getString("topics", null) ?: return emptyList()
+    return runCatching {
+        val array = JSONArray(raw)
+        List(array.length()) { i ->
+            val o = array.getJSONObject(i)
+            Topic(o.getString("id"), o.getString("title"),
+                parseMessages(
+                    o.optJSONArray("messages")?.toString())
+                    .toMutableList(),
+                runCatching {
+                    val p = o.getJSONArray("participantIds")
+                    List(p.length()) { p.optString(it) }
+                }.getOrDefault(emptyList()))
+        }
+    }.getOrDefault(emptyList())
+}
+
+private fun loadTasks(
+    prefs: android.content.SharedPreferences): List<TaskItem> {
+    val raw = prefs.getString("tasks", null) ?: return emptyList()
+    return runCatching {
+        val array = JSONArray(raw)
+        List(array.length()) { i ->
+            val o = array.getJSONObject(i)
+            TaskItem(o.getString("title"),
+                o.optString("assignee"), o.optBoolean("done"))
+        }
+    }.getOrDefault(emptyList())
+}
+
+private fun loadPermits(
+    prefs: android.content.SharedPreferences): List<Permit> {
+    val raw = prefs.getString("permits", null) ?: return emptyList()
+    return runCatching {
+        val array = JSONArray(raw)
+        List(array.length()) { i ->
+            val o = array.getJSONObject(i)
+            Permit(o.getString("id"), o.getString("actorId"),
+                o.getString("actorName"), o.getString("what"),
+                o.optString("topicId").ifEmpty { null },
+                o.optString("decision").ifEmpty { null })
+        }
+    }.getOrDefault(emptyList())
+}
+
+private fun loadGrants(
+    prefs: android.content.SharedPreferences): List<Grant> {
+    val raw = prefs.getString("grants", null) ?: return emptyList()
+    return runCatching {
+        val array = JSONArray(raw)
+        List(array.length()) { i ->
+            val o = array.getJSONObject(i)
+            Grant(o.getString("actorId"),
+                o.getString("actorName"), o.getString("what"))
+        }
+    }.getOrDefault(emptyList())
+}
+
+
+const val RELAY_JS = """
+// Inti relay Muse Group — mekanisme diadaptasi dari resep
+// Muse-Productive (pianpilova-web): snapshot baris sebelum
+// kirim, isi terverifikasi, Enter terverifikasi, panen beda
+// himpunan. Ditulis ulang untuk Muse Group.
+// Catatan audit 2026-12-18: querySelector textarea/
+// contenteditable pertama sering bukan composer chat, dan
+// execCommand insertText gagal di webview tersembunyi bila
+// seleksi belum masuk editor. Karena itu composer dipilih
+// dengan skor (terlihat, lebar, dekat bawah, bukan search),
+// seleksi dipasang eksplisit, dan isi dicoba berlapis:
+// execCommand -> beforeinput -> paste -> set langsung.
+window.__mgNorm = (s) => (s || '')
+  .replace(/[“”]/g, '"').replace(/[‘’]/g, "'")
+  .replace(/\s+/g, ' ').trim().toLowerCase();
+window.__mgComposer = () => {
+  const cands = [...document.querySelectorAll(
+    'textarea,[contenteditable="true"],' +
+    '[contenteditable=""],[role="textbox"]')];
+  let best = null, bestScore = -1e9;
+  for (const el of cands) {
+    if (el.disabled || el.readOnly) continue;
+    const r = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    if (r.width < 80 || r.height < 14) continue;
+    if (cs.display === 'none' ||
+        cs.visibility === 'hidden') continue;
+    const hint = ((el.getAttribute('placeholder') || '') +
+      ' ' + (el.getAttribute('aria-label') || '') +
+      ' ' + (el.getAttribute('data-placeholder') || ''))
+      .toLowerCase();
+    if (/search|cari|login|email|password|kata sandi/
+        .test(hint)) continue;
+    if (el.type === 'search' || el.type === 'email' ||
+        el.type === 'password') continue;
+    let score = r.bottom + r.width;
+    if (el.isContentEditable) score += 500;
+    if (el.getAttribute('role') === 'textbox') score += 200;
+    if (/message|pesan|chat|tulis|ask|reply|balas/
+        .test(hint)) score += 1000;
+    if (score > bestScore) { bestScore = score; best = el; }
+  }
+  return best;
+};
+window.__mgValue = (input) => input
+  ? (input.value ?? input.innerText ??
+     input.textContent ?? '') : '';
+window.__mgRows = () => {
+  const input = window.__mgComposer();
+  let root = document.body;
+  if (input) {
+    let el = input;
+    for (let i = 0; i < 8 && el.parentElement; i++) {
+      el = el.parentElement;
+      const sib = [...el.children].find(c =>
+        !c.contains(input) &&
+        c.scrollHeight > c.clientHeight + 40 &&
+        (c.innerText || '').trim().length > 0);
+      if (sib) { root = sib; break; }
+    }
+  }
+  const nodes = root.querySelectorAll(
+    'article,[data-message-author-role],' +
+    '[class*="message"],[class*="bubble"]');
+  let texts = [...nodes]
+    .map(n => (n.innerText || '').trim())
+    .filter(s => s.length > 0);
+  texts = texts.filter((s, i) =>
+    !texts.some((o, j) => j !== i && s.length > o.length &&
+      s.includes(o)));
+  if (texts.length < 2) {
+    texts = (root.innerText || '').split('\n')
+      .map(s => s.trim()).filter(s => s.length > 1);
+  }
+  return texts.slice(-80);
+};
+window.__mgFill = async (text) => {
+  const sleep = (ms) =>
+    new Promise(r => setTimeout(r, ms));
+  const input = window.__mgComposer();
+  if (!input) return JSON.stringify(
+    {ok: false, why: 'composer-tidak-ketemu'});
+  const tag = input.tagName.toLowerCase() +
+    (input.isContentEditable ? '/editable' : '');
+  const check = () => window.__mgNorm(
+    window.__mgValue(input)).includes('muse group');
+  const diag = (ok, how) => JSON.stringify({ok, how, tag,
+    val: window.__mgValue(input).slice(0, 60)});
+  try {
+    input.scrollIntoView({block: 'center'});
+  } catch (e) {}
+  input.focus();
+  try { input.click(); } catch (e) {}
+  await sleep(200);
+  const selectAll = () => {
+    input.focus();
+    if (input.setSelectionRange) {
+      try {
+        input.setSelectionRange(0,
+          (input.value || '').length);
+      } catch (e) {}
+    } else {
+      const sel = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(input);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    }
+  };
+  // 1) execCommand dengan seleksi eksplisit.
+  selectAll();
+  let done = false;
+  try {
+    done = document.execCommand('insertText', false, text);
+  } catch (e) {}
+  await sleep(250);
+  if (done && check()) return diag(true, 'exec');
+  // 2) beforeinput (editor Lexical/ProseMirror).
+  selectAll();
+  try {
+    input.dispatchEvent(new InputEvent('beforeinput', {
+      inputType: 'insertText', data: text,
+      bubbles: true, cancelable: true}));
+  } catch (e) {}
+  await sleep(250);
+  if (check()) return diag(true, 'beforeinput');
+  // 3) Paste sintetis.
+  selectAll();
+  try {
+    const dt = new DataTransfer();
+    dt.setData('text/plain', text);
+    input.dispatchEvent(new ClipboardEvent('paste', {
+      clipboardData: dt, bubbles: true,
+      cancelable: true}));
+  } catch (e) {}
+  await sleep(250);
+  if (check()) return diag(true, 'paste');
+  // 4) Set langsung + event input (React tracker hack).
+  if (input.tagName === 'TEXTAREA' ||
+      input.tagName === 'INPUT') {
+    const proto = input.tagName === 'TEXTAREA'
+      ? HTMLTextAreaElement.prototype
+      : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(
+      proto, 'value').set;
+    if (input._valueTracker) {
+      input._valueTracker.setValue('');
+    }
+    setter.call(input, text);
+  } else {
+    input.textContent = text;
+  }
+  try {
+    input.dispatchEvent(new InputEvent('input', {
+      inputType: 'insertText', data: text,
+      bubbles: true}));
+  } catch (e) {
+    input.dispatchEvent(
+      new Event('input', {bubbles: true}));
+  }
+  input.dispatchEvent(new Event('change',
+    {bubbles: true}));
+  await sleep(300);
+  if (check()) return diag(true, 'direct');
+  return diag(false, 'semua-strategi-gagal');
+};
+window.__mgAttach = async (name, mime, b64) => {
+  const bytes = Uint8Array.from(atob(b64),
+    c => c.charCodeAt(0));
+  const file = new File([bytes], name, {type: mime});
+  const findInput = () =>
+    document.querySelector('input[type="file"]');
+  let input = findInput();
+  if (!input) {
+    const btns = [...document.querySelectorAll(
+      'button, [role="button"]')];
+    const label = e => ((e.getAttribute(
+      'aria-label') || '') + ' ' +
+      (e.textContent || '')).toLowerCase();
+    const hit = btns.find(e =>
+      /lampiran|attach|unggah|upload|tambah file|add file/
+        .test(label(e)) && e.offsetParent !== null);
+    if (hit) {
+      hit.click();
+      await new Promise(r => setTimeout(r, 900));
+      input = findInput();
+    }
+  }
+  if (input) {
+    try {
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      input.files = dt.files;
+      input.dispatchEvent(new Event('input',
+        {bubbles: true}));
+      input.dispatchEvent(new Event('change',
+        {bubbles: true}));
+      return 'attached';
+    } catch (e) { /* lanjut ke drop */ }
+  }
+  // Cadangan: jatuhkan file ke kolom ketik.
+  const box = window.__mgComposer &&
+    window.__mgComposer();
+  if (box) {
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    for (const type of ['dragenter','dragover','drop']) {
+      box.dispatchEvent(new DragEvent(type,
+        {bubbles: true, cancelable: true,
+         dataTransfer: dt}));
+    }
+    return 'attached';
+  }
+  return 'no-input';
+};
+window.__mgEnter = () => {
+  const input = window.__mgComposer();
+  if (!input) return false;
+  input.focus();
+  for (const type of ['keydown', 'keypress', 'keyup']) {
+    input.dispatchEvent(new KeyboardEvent(type, {
+      key: 'Enter', code: 'Enter', keyCode: 13, which: 13,
+      bubbles: true, cancelable: true}));
+  }
+  return true;
+};
+window.__mgClickSend = () => {
+  const input = window.__mgComposer();
+  const buttons = [...document.querySelectorAll(
+    'button:not([disabled])')].filter(b => {
+      const r = b.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    });
+  let send = buttons.find(b =>
+    /send|kirim/i.test(
+      b.getAttribute('aria-label') || ''));
+  if (!send && input) {
+    const ir = input.getBoundingClientRect();
+    const near = buttons.filter(b => {
+      const r = b.getBoundingClientRect();
+      return Math.abs(r.top - ir.top) < 120 &&
+        r.left > ir.left + ir.width * 0.5;
+    });
+    if (near.length) send = near[near.length - 1];
+  }
+  if (!send) return false;
+  send.click();
+  return true;
+};
+window.__mgInputValue = () =>
+  window.__mgValue(window.__mgComposer()).trim();
+
+"""
