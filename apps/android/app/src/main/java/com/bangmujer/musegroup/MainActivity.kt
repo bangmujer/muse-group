@@ -367,91 +367,6 @@ fun MuseGroupApp() {
             List(array.length()) { array.optString(it) }
         }.getOrDefault(emptyList())
     }
-    suspend fun relaySend(actor: Actor, text: String,
-                          attach: Attachment?): String {
-        // Aktor format OpenAI: POST chat/completions,
-        // tanpa webview/parkir (persis iOS).
-        if (serviceOf(actor, actors) == "openai") {
-            if (attach != null) throw Exception(
-                "lampiran belum didukung aktor API OpenAI")
-            // Agent di bawah akun OpenAI memakai API
-            // key/base/model akunnya.
-            val account = actors.firstOrNull {
-                it.id == actor.accountId } ?: actor
-            return openAIReply(account, text)
-        }
-        val parked = validServiceUrl(actor.parkedUrl,
-            serviceHost(actor, actors))
-            ?: throw Exception("belum diparkir di side chat")
-        val path = Uri.parse(parked).path ?: "/"
-        if (path == "/" || path.isEmpty())
-            throw Exception("belum diparkir di side chat")
-        val view = webView(actor)
-        if (view.url != parked) {
-            view.loadUrl(parked); delay(2500)
-        }
-        view.js(RELAY_JS); delay(500)
-        val before = rows(view)
-        var diag = ""
-        var filled = false
-        for (attempt in 0 until 4) {
-            if (attempt == 1) {
-                view.loadUrl(parked); delay(3500)
-                view.js(RELAY_JS); delay(800)
-            }
-            diag = view.js(
-                "window.__mgFill ? window.__mgFill(" +
-                    JSONObject.quote(text) +
-                    ").then(r => window.__mgDiag = r) : ''")
-            for (i in 0 until 20) {
-                delay(500)
-                diag = view.js("window.__mgDiag || ''")
-                if (diag.isNotEmpty()) break
-            }
-            view.js("window.__mgDiag = ''")
-            if ("\"ok\":true" in diag) { filled = true; break }
-        }
-        if (!filled) throw Exception(
-            "isi kolom tidak terverifikasi $diag")
-        if (attach != null) {
-            view.js("window.__mgAttach ? window.__mgAttach(" +
-                JSONObject.quote(attach.name) + "," +
-                JSONObject.quote(attach.mime) + "," +
-                JSONObject.quote(attach.b64) +
-                ").then(r => window.__mgDiag = r) : ''")
-            var attached = ""
-            for (i in 0 until 20) {
-                delay(500)
-                attached = view.js("window.__mgDiag || ''")
-                if (attached.isNotEmpty()) break
-            }
-            view.js("window.__mgDiag = ''")
-            if (attached != "attached") throw Exception(
-                "lampiran gagal ditempel ($attached)")
-            delay(1500)
-        }
-        for (mode in listOf("__mgClickSend", "__mgEnter",
-                            "__mgClickSend")) {
-            view.js("window.$mode && window.$mode()")
-            delay(1200)
-            val value = view.js(
-                "window.__mgInputValue ? window.__mgInputValue() : ''")
-            if ("[Muse Group" !in value) break
-        }
-        var last = ""
-        var stable = 0
-        for (i in 0 until 90) {
-            delay(2000)
-            val candidate = newReply(before, rows(view))
-                ?: continue
-            if (candidate == last) {
-                if (++stable >= 2) return last
-            } else { stable = 0; last = candidate }
-        }
-        if (last.isEmpty()) throw Exception("balasan tidak terpanen")
-        return last
-    }
-    /** Baris baru sesudah pesan terkirim, beda himpunan
      * multiset terhadap snapshot sebelum kirim; semua
      * paragraf respons baru yang berurutan digabung
      * (Gemini dll memecah balasan per paragraf) — persis
@@ -550,6 +465,91 @@ fun MuseGroupApp() {
             }
         }
 
+    suspend fun relaySend(actor: Actor, text: String,
+                          attach: Attachment?): String {
+        // Aktor format OpenAI: POST chat/completions,
+        // tanpa webview/parkir (persis iOS).
+        if (serviceOf(actor, actors) == "openai") {
+            if (attach != null) throw Exception(
+                "lampiran belum didukung aktor API OpenAI")
+            // Agent di bawah akun OpenAI memakai API
+            // key/base/model akunnya.
+            val account = actors.firstOrNull {
+                it.id == actor.accountId } ?: actor
+            return openAIReply(account, text)
+        }
+        val parked = validServiceUrl(actor.parkedUrl,
+            serviceHost(actor, actors))
+            ?: throw Exception("belum diparkir di side chat")
+        val path = Uri.parse(parked).path ?: "/"
+        if (path == "/" || path.isEmpty())
+            throw Exception("belum diparkir di side chat")
+        val view = webView(actor)
+        if (view.url != parked) {
+            view.loadUrl(parked); delay(2500)
+        }
+        view.js(RELAY_JS); delay(500)
+        val before = rows(view)
+        var diag = ""
+        var filled = false
+        for (attempt in 0 until 4) {
+            if (attempt == 1) {
+                view.loadUrl(parked); delay(3500)
+                view.js(RELAY_JS); delay(800)
+            }
+            diag = view.js(
+                "window.__mgFill ? window.__mgFill(" +
+                    JSONObject.quote(text) +
+                    ").then(r => window.__mgDiag = r) : ''")
+            for (i in 0 until 20) {
+                delay(500)
+                diag = view.js("window.__mgDiag || ''")
+                if (diag.isNotEmpty()) break
+            }
+            view.js("window.__mgDiag = ''")
+            if ("\"ok\":true" in diag) { filled = true; break }
+        }
+        if (!filled) throw Exception(
+            "isi kolom tidak terverifikasi $diag")
+        if (attach != null) {
+            view.js("window.__mgAttach ? window.__mgAttach(" +
+                JSONObject.quote(attach.name) + "," +
+                JSONObject.quote(attach.mime) + "," +
+                JSONObject.quote(attach.b64) +
+                ").then(r => window.__mgDiag = r) : ''")
+            var attached = ""
+            for (i in 0 until 20) {
+                delay(500)
+                attached = view.js("window.__mgDiag || ''")
+                if (attached.isNotEmpty()) break
+            }
+            view.js("window.__mgDiag = ''")
+            if (attached != "attached") throw Exception(
+                "lampiran gagal ditempel ($attached)")
+            delay(1500)
+        }
+        for (mode in listOf("__mgClickSend", "__mgEnter",
+                            "__mgClickSend")) {
+            view.js("window.$mode && window.$mode()")
+            delay(1200)
+            val value = view.js(
+                "window.__mgInputValue ? window.__mgInputValue() : ''")
+            if ("[Muse Group" !in value) break
+        }
+        var last = ""
+        var stable = 0
+        for (i in 0 until 90) {
+            delay(2000)
+            val candidate = newReply(before, rows(view))
+                ?: continue
+            if (candidate == last) {
+                if (++stable >= 2) return last
+            } else { stable = 0; last = candidate }
+        }
+        if (last.isEmpty()) throw Exception("balasan tidak terpanen")
+        return last
+    }
+    /** Baris baru sesudah pesan terkirim, beda himpunan
     suspend fun deliver(actor: Actor, from: String, text: String,
                         hop: Int, attach: Attachment?) {
         status = "Mengantar ke ${actor.name}…"

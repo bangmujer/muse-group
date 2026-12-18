@@ -1185,12 +1185,7 @@ struct ApiEditView: View {
                          "ini dan tidak dikirim ke chat " +
                          "grup. Aktor API tidak login/" +
                          "parkir." +
-                         (actor.id == account.id
-                            ? ""
-                            : " Key akun " +
-                              "@\(account.name) ini " +
-                              "dipakai juga oleh " +
-                              "@\(actor.name)."))
+                         "")
                 }
             }
             .navigationTitle("Atur API")
