@@ -206,6 +206,8 @@ struct ContentView: View {
                                 selectedChat = []
                             })
                     } else {
+                    MentionBar(store: store,
+                               composer: $composer)
                     if let pendingAttachment {
                         AttachmentChip(
                             attachment: pendingAttachment) {
@@ -1178,6 +1180,109 @@ struct PermissionCardView: View {
     }
 }
 
+/// Autocomplete @mention: ketik @ di composer,
+/// muncul pilihan agent/akun + @all, filter mengikuti
+/// huruf sesudah @, tap menyisipkan @Nama.
+struct MentionBar: View {
+    @ObservedObject var store: GroupStore
+    @Binding var composer: String
+    var pool: [Actor]? = nil
+    var body: some View {
+        if let query = mentionQuery {
+            ScrollView(.horizontal,
+                       showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(candidates(query)) { actor in
+                        Button {
+                            insert(actor.name)
+                        } label: {
+                            HStack(spacing: 6) {
+                                ActorAvatarView(
+                                    name: actor.name,
+                                    online: store.online
+                                        .contains(
+                                            actor.name),
+                                    thumb: actor
+                                        .avatarThumb)
+                                    .scaleEffect(0.7)
+                                    .frame(width: 28,
+                                           height: 28)
+                                VStack(
+                                    alignment: .leading,
+                                    spacing: 0) {
+                                    Text("@\(actor.name)")
+                                        .font(.caption
+                                            .bold())
+                                    Text(actor.role)
+                                        .font(.caption2)
+                                        .foregroundStyle(
+                                            .secondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                .ultraThinMaterial,
+                                in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if "all".hasPrefix(query) ||
+                        query.isEmpty {
+                        Button {
+                            insert("all")
+                        } label: {
+                            Label("@all — semua",
+                                  systemImage:
+                                    "person.3.fill")
+                                .font(.caption.bold())
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 8)
+                                .background(
+                                    Color.accentColor
+                                        .opacity(0.2),
+                                    in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+            }
+        }
+    }
+
+    private var mentionQuery: String? {
+        guard let token = composer
+            .split(separator: " ",
+                   omittingEmptySubsequences: false)
+            .last,
+              token.hasPrefix("@"),
+              !token.contains("\n")
+        else { return nil }
+        return String(token.dropFirst()).lowercased()
+    }
+
+    private func candidates(
+        _ query: String) -> [Actor] {
+        (pool ?? store.actors).filter {
+            query.isEmpty ||
+            $0.name.lowercased().hasPrefix(query)
+        }
+    }
+
+    private func insert(_ name: String) {
+        var parts = composer.split(
+            separator: " ",
+            omittingEmptySubsequences: false)
+            .map(String.init)
+        if !parts.isEmpty { parts.removeLast() }
+        parts.append("@\(name)")
+        composer = parts.joined(separator: " ") + " "
+    }
+}
+
 /// Chip centang peserta forum diskusi per topik.
 struct ParticipantChips: View {
     @ObservedObject var store: GroupStore
@@ -1508,6 +1613,14 @@ struct TopicChatView: View {
                 .padding(12)
             }
             .scrollDismissesKeyboard(.interactively)
+            MentionBar(
+                store: store, composer: $composer,
+                pool: (topic?.participantIds.isEmpty
+                    ?? true) ? nil
+                    : store.actors.filter {
+                        topic?.participantIds
+                            .contains($0.id) ?? false
+                    })
             if selecting {
                 SelectionBar(
                     count: selected.count,
