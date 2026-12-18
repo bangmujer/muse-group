@@ -775,8 +775,7 @@ struct AccountDetailView: View {
                             Label("Atur job",
                                   systemImage: "briefcase")
                         }
-                        Text("Foto mengikuti akun Muse " +
-                             "otomatis")
+                        Text("Foto otomatis dimatikan")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }

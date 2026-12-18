@@ -315,13 +315,20 @@ final class GroupStore: ObservableObject {
             for actor in actors {
                 await refreshHealth(actor)
             }
-            avatarSyncTick += 1
-            if avatarSyncTick % 6 == 1 {
-                for actor in actors
-                where actor.kind == "account" {
-                    await syncAccountAvatar(actor)
+            // Foto otomatis akun dimatikan atas
+            // permintaan pemilik; bersihkan foto
+            // akun yang sempat tersimpan.
+            if avatarSyncTick == 0 {
+                var cleared = false
+                for i in actors.indices
+                where actors[i].kind == "account"
+                    && actors[i].avatarThumb != nil {
+                    actors[i].avatarThumb = nil
+                    cleared = true
                 }
+                if cleared { save() }
             }
+            avatarSyncTick += 1
             try? await Task.sleep(nanoseconds: 5_000_000_000)
         }
     }
