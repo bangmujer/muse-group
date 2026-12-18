@@ -8,6 +8,9 @@ struct ContentView: View {
     @State private var showingGuide = false
     @State private var showingAddAccount = false
     @State private var showingAddAgent = false
+    @State private var selectingChat = false
+    @State private var selectedChat: Set<UUID> = []
+    @State private var confirmClearChat = false
 
     var body: some View {
         ZStack {
@@ -40,6 +43,20 @@ struct ContentView: View {
                             ForEach(store.messages) { message in
                                 HStack(alignment: .top,
                                        spacing: 10) {
+                                    if selectingChat {
+                                        Button {
+                                            toggleChat(
+                                                message.id)
+                                        } label: {
+                                            Image(systemName:
+                                                selectedChat
+                                                .contains(
+                                                    message.id)
+                                                ? "checkmark.circle.fill"
+                                                : "circle")
+                                                .font(.title3)
+                                        }
+                                    }
                                     if message.from != "Boss" {
                                         avatar(message.from)
                                     }
@@ -81,6 +98,12 @@ struct ContentView: View {
                                         message.from == "Boss"
                                             ? .trailing
                                             : .leading)
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    if selectingChat {
+                                        toggleChat(message.id)
+                                    }
+                                }
                             }
                         }
                         .padding(12)
@@ -105,6 +128,26 @@ struct ContentView: View {
                                 UIResponder.resignFirstResponder),
                             to: nil, from: nil, for: nil)
                     }
+                    if selectingChat {
+                        SelectionBar(
+                            count: selectedChat.count,
+                            total: store.messages.count,
+                            onSelectAll: {
+                                selectedChat = Set(
+                                    store.messages
+                                        .map { $0.id })
+                            },
+                            onCancel: {
+                                selectingChat = false
+                                selectedChat = []
+                            },
+                            onDelete: {
+                                store.deleteMessages(
+                                    selectedChat)
+                                selectingChat = false
+                                selectedChat = []
+                            })
+                    } else {
                     HStack(spacing: 10) {
                         TextField("Pesan grup… @agent, @akun, @all",
                                   text: $composer)
@@ -133,10 +176,32 @@ struct ContentView: View {
                         .disabled(store.busy || composer.isEmpty)
                     }
                     .padding(12)
+                    }
                 }
                 .navigationTitle("Muse Group")
                 .toolbar {
+                    Menu {
+                        Button("Pilih pesan") {
+                            selectingChat = true
+                        }
+                        Button("Hapus semua chat",
+                               role: .destructive) {
+                            confirmClearChat = true
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
                     Button("Panduan") { showingGuide = true }
+                }
+                .confirmationDialog(
+                    "Hapus semua chat grup?",
+                    isPresented: $confirmClearChat,
+                    titleVisibility: .visible) {
+                    Button("Hapus semua",
+                           role: .destructive) {
+                        store.deleteMessages(Set(
+                            store.messages.map { $0.id }))
+                    }
                 }
             }
             .tabItem { Label("Chat", systemImage: "bubble.left.and.bubble.right") }
@@ -252,6 +317,14 @@ struct ContentView: View {
                 .frame(width: 11, height: 11)
                 .overlay(Circle().stroke(.background,
                                          lineWidth: 2))
+        }
+    }
+
+    private func toggleChat(_ id: UUID) {
+        if selectedChat.contains(id) {
+            selectedChat.remove(id)
+        } else {
+            selectedChat.insert(id)
         }
     }
 
@@ -436,6 +509,12 @@ struct ActorSheetView: View {
     @ObservedObject var store: GroupStore
     let actor: Actor
     let onClose: () -> Void
+    @State private var parkMessage = ""
+    @State private var showParkMessage = false
+    @State private var parking = false
+    private var current: Actor {
+        store.actors.first { $0.id == actor.id } ?? actor
+    }
     var body: some View {
         NavigationStack {
             WebViewBox(view: store.webView(for: actor))
@@ -445,7 +524,7 @@ struct ActorSheetView: View {
                 }
                 .safeAreaInset(edge: .bottom) {
                     VStack(spacing: 6) {
-                        Text(store.isParked(actor)
+                        Text(store.isParked(current)
                             ? "Terparkir di side chat " +
                               "grup ✓ — relay hanya " +
                               "kirim ke chat ini."
@@ -458,16 +537,32 @@ struct ActorSheetView: View {
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
                         Button {
-                            store.park(actor)
+                            parking = true
+                            Task {
+                                parkMessage = await store
+                                    .parkOrCreateSideChat(
+                                        actor)
+                                parking = false
+                                showParkMessage = true
+                            }
                         } label: {
-                            Label("Parkir di chat ini",
+                            Label(parking
+                                    ? "Memarkir…"
+                                    : "Parkir di chat ini",
                                   systemImage: "pin.fill")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
+                        .disabled(parking)
                     }
                     .padding(12)
                     .background(.ultraThinMaterial)
+                }
+                .alert("Parkir @\(actor.name)",
+                       isPresented: $showParkMessage) {
+                    Button("Oke") {}
+                } message: {
+                    Text(parkMessage)
                 }
         }
     }
@@ -617,11 +712,41 @@ struct ActorAvatarView: View {
     }
 }
 
+/// Bilah pilih-banyak: pilih semua, batal, hapus terpilih.
+struct SelectionBar: View {
+    let count: Int
+    let total: Int
+    let onSelectAll: () -> Void
+    let onCancel: () -> Void
+    let onDelete: () -> Void
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(count == total && total > 0
+                    ? "Semua terpilih" : "Pilih semua") {
+                onSelectAll()
+            }
+            Spacer()
+            Button("Batal") { onCancel() }
+            Button(role: .destructive) {
+                onDelete()
+            } label: {
+                Label("Hapus (\(count))",
+                      systemImage: "trash")
+            }
+            .disabled(count == 0)
+        }
+        .padding(12)
+        .background(.ultraThinMaterial)
+    }
+}
+
 /// Tab Diskusi: topik terpisah dari chat utama, tiap
 /// topik bisa diklik dan punya chat sendiri.
 struct DiscussionView: View {
     @ObservedObject var store: GroupStore
     @State private var newTitle = ""
+    @State private var selecting = false
+    @State private var selected: Set<UUID> = []
     var body: some View {
         NavigationStack {
             VStack {
@@ -634,7 +759,8 @@ struct DiscussionView: View {
                             "chat utama: satu topik, " +
                             "satu keputusan."))
                 } else {
-                    List {
+                    List(selection: selecting
+                            ? $selected : nil) {
                         ForEach(sortedTopics) { topic in
                             NavigationLink {
                                 TopicChatView(store: store,
@@ -674,9 +800,30 @@ struct DiscussionView: View {
                                     store.deleteTopic(topic)
                                 }
                             }
+                            .tag(topic.id)
                         }
                     }
+                    .environment(\.editMode, .constant(
+                        selecting ? .active : .inactive))
                 }
+                if selecting {
+                    SelectionBar(
+                        count: selected.count,
+                        total: store.topics.count,
+                        onSelectAll: {
+                            selected = Set(
+                                store.topics.map { $0.id })
+                        },
+                        onCancel: {
+                            selecting = false
+                            selected = []
+                        },
+                        onDelete: {
+                            store.deleteTopics(selected)
+                            selecting = false
+                            selected = []
+                        })
+                } else {
                 HStack {
                     TextField("Topik baru…", text: $newTitle)
                         .textFieldStyle(.roundedBorder)
@@ -687,8 +834,18 @@ struct DiscussionView: View {
                     .disabled(newTitle.isEmpty)
                 }
                 .padding(12)
+                }
             }
-            .navigationTitle("Discussion")
+            .navigationTitle("Diskusi")
+            .toolbar {
+                if !store.topics.isEmpty {
+                    Button(selecting ? "Selesai"
+                                     : "Pilih") {
+                        selecting.toggle()
+                        if !selecting { selected = [] }
+                    }
+                }
+            }
         }
     }
 
@@ -709,6 +866,8 @@ struct TopicChatView: View {
     let topicId: UUID
     let title: String
     @State private var composer = ""
+    @State private var selecting = false
+    @State private var selected: Set<UUID> = []
     var body: some View {
         VStack(spacing: 0) {
             if !store.status.isEmpty {
@@ -730,10 +889,30 @@ struct TopicChatView: View {
                             .padding(12)
                     }
                     ForEach(messages) { message in
-                        MessageBubbleView(
-                            message: message,
-                            online: store.online
-                                .contains(message.from))
+                        HStack(alignment: .top, spacing: 8) {
+                            if selecting {
+                                Button {
+                                    toggle(message.id)
+                                } label: {
+                                    Image(systemName:
+                                        selected.contains(
+                                            message.id)
+                                        ? "checkmark.circle.fill"
+                                        : "circle")
+                                        .font(.title3)
+                                }
+                            }
+                            MessageBubbleView(
+                                message: message,
+                                online: store.online
+                                    .contains(message.from))
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if selecting {
+                                toggle(message.id)
+                            }
+                        }
                     }
                     if !store.typing.isEmpty {
                         TypingBubble(names: store.typing)
@@ -742,6 +921,25 @@ struct TopicChatView: View {
                 .padding(12)
             }
             .scrollDismissesKeyboard(.interactively)
+            if selecting {
+                SelectionBar(
+                    count: selected.count,
+                    total: messages.count,
+                    onSelectAll: {
+                        selected = Set(
+                            messages.map { $0.id })
+                    },
+                    onCancel: {
+                        selecting = false
+                        selected = []
+                    },
+                    onDelete: {
+                        store.deleteTopicMessages(
+                            topicId, ids: selected)
+                        selecting = false
+                        selected = []
+                    })
+            } else {
             HStack(spacing: 10) {
                 TextField("Pesan diskusi… @agent, @all",
                           text: $composer)
@@ -770,6 +968,22 @@ struct TopicChatView: View {
                 .disabled(store.busy || composer.isEmpty)
             }
             .padding(12)
+            }
+        }
+        .toolbar {
+            Menu {
+                Button("Pilih pesan") {
+                    selecting = true
+                }
+                Button("Hapus semua pesan topik",
+                       role: .destructive) {
+                    store.deleteTopicMessages(
+                        topicId,
+                        ids: Set(messages.map { $0.id }))
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+            }
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
@@ -777,6 +991,13 @@ struct TopicChatView: View {
 
     private var messages: [GroupMessage] {
         store.topicMessages(topicId)
+    }
+    private func toggle(_ id: UUID) {
+        if selected.contains(id) {
+            selected.remove(id)
+        } else {
+            selected.insert(id)
+        }
     }
 }
 

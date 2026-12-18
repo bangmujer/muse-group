@@ -237,20 +237,25 @@ final class GroupStore: ObservableObject {
     }
 
     /// Tetapkan halaman yang sedang terbuka di jendela
-    /// aktor sebagai parkir side chat-nya. Root muse.ai
-    /// (obrolan utama) ditolak.
-    func park(_ actor: Actor) {
+    /// aktor sebagai parkir side chat-nya. Mengembalikan
+    /// pesan hasil untuk ditampilkan di sheet — kegagalan
+    /// tidak boleh diam-diam. Root muse.ai (obrolan
+    /// utama) ditolak.
+    @discardableResult
+    func park(_ actor: Actor) -> String {
         guard let url = webViews[actor.id]?.url,
               url.host == "muse.ai" else {
             status = "Buka dulu side chat khusus grup " +
                 "untuk @\(actor.name)."
-            return
+            return status
         }
         guard url.path != "/" && !url.path.isEmpty else {
-            status = "Ini masih obrolan utama. Buat/buka " +
-                "side chat khusus untuk @\(actor.name), " +
-                "lalu parkir di sana."
-            return
+            status = "Belum bisa parkir: halaman ini " +
+                "masih obrolan utama. Ketuk ikon ☰ di " +
+                "kiri atas jendela, buat side chat baru " +
+                "khusus @\(actor.name), buka chat itu, " +
+                "lalu ketuk Parkir lagi."
+            return status
         }
         if let i = actors.firstIndex(
             where: { $0.id == actor.id }) {
@@ -258,9 +263,55 @@ final class GroupStore: ObservableObject {
             actors[i].lastURL = url.absoluteString
             save()
             status = "@\(actor.name) terparkir di side " +
-                "chat grup. Relay tidak akan masuk " +
+                "chat grup ✓ Relay tidak akan masuk " +
                 "obrolan utama."
         }
+        return status
+    }
+
+    /// Parkir, dan bila masih di obrolan utama, coba
+    /// buatkan side chat baru otomatis: cari tombol
+    /// "side chat / chat baru / new chat" di halaman,
+    /// ketuk, tunggu URL berubah, lalu parkir di sana.
+    func parkOrCreateSideChat(
+        _ actor: Actor) async -> String {
+        let first = park(actor)
+        if isParkedNow(actor) { return first }
+        guard let view = webViews[actor.id] else {
+            return first
+        }
+        let clicked = (try? await view
+            .evaluateJavaScript("""
+            (() => {
+              const els = [...document.querySelectorAll(
+                'button, a, [role="button"]')];
+              const label = e => (
+                (e.getAttribute('aria-label') || '') +
+                ' ' + (e.textContent || '')).trim()
+                .toLowerCase();
+              const hit = els.find(e =>
+                /side chat|chat baru|new chat|buat chat/
+                  .test(label(e)) &&
+                e.offsetParent !== null);
+              if (hit) { hit.click(); return 'clicked'; }
+              return 'none';
+            })()
+            """)) as? String
+        guard clicked == "clicked" else { return first }
+        for _ in 0..<10 {
+            try? await Task.sleep(
+                nanoseconds: 700_000_000)
+            if let path = view.url?.path,
+               path != "/" && !path.isEmpty {
+                return park(actor)
+            }
+        }
+        return first
+    }
+
+    func isParkedNow(_ actor: Actor) -> Bool {
+        actors.first { $0.id == actor.id }?
+            .parkedURL != nil
     }
 
     func isParked(_ actor: Actor) -> Bool {
@@ -347,6 +398,27 @@ final class GroupStore: ObservableObject {
 
     func deleteTopic(_ topic: Topic) {
         topics.removeAll { $0.id == topic.id }
+        save()
+    }
+
+    func deleteMessages(_ ids: Set<UUID>) {
+        messages.removeAll { ids.contains($0.id) }
+        save()
+    }
+
+    func deleteTopicMessages(_ topicId: UUID,
+                             ids: Set<UUID>) {
+        if let i = topics.firstIndex(
+            where: { $0.id == topicId }) {
+            topics[i].messages.removeAll {
+                ids.contains($0.id)
+            }
+            save()
+        }
+    }
+
+    func deleteTopics(_ ids: Set<UUID>) {
+        topics.removeAll { ids.contains($0.id) }
         save()
     }
 
