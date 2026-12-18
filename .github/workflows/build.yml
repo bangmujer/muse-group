@@ -128,8 +128,8 @@ jobs:
         run: |
           TAG="v1.0.${{ github.run_number }}"
           find artifacts -type f | head -20
-          gh release create "$TAG" \
+          find artifacts -type f -print0 | \
+            xargs -0 gh release create "$TAG" \
             --repo "${{ github.repository }}" \
             --title "Muse Group $TAG" \
-            --notes "Build otomatis commit ${{ github.sha }}: IPA (unsigned, re-sign/sideload), APK debug, DMG macOS (unsigned), EXE Windows." \
-            $(find artifacts -type f)
+            --notes "Build otomatis commit ${{ github.sha }}: IPA (unsigned, re-sign/sideload), APK debug, DMG macOS (unsigned), EXE Windows."
