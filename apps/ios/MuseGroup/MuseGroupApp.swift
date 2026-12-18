@@ -1425,17 +1425,19 @@ window.__mgRows = () => {
     }
   }
   const nodes = root.querySelectorAll(
-    'article,[data-message-author-role],' +
+    'model-response,.model-response-text,' +
+    'message-content,article,' +
+    '[data-message-author-role],' +
     '[class*="message"],[class*="bubble"]');
   let texts = [...nodes]
     .map(n => (n.innerText || '').trim())
-    .filter(s => s.length > 0 && !/^(gemini membalas|gemini is responding|gemini adalah ai|gemini can make mistakes)/i.test(s));
+    .filter(s => s.length > 0 && !/^(gemini membalas|gemini is responding|gemini adalah ai|gemini can make mistakes|masih mengirim|sending)/i.test(s));
   texts = texts.filter((s, i) =>
     !texts.some((o, j) => j !== i && s.length > o.length &&
       s.includes(o)));
   if (texts.length < 2) {
     texts = (root.innerText || '').split('\\n')
-      .map(s => s.trim()).filter(s => s.length > 1 && !/^(gemini membalas|gemini is responding|gemini adalah ai|gemini can make mistakes)/i.test(s));
+      .map(s => s.trim()).filter(s => s.length > 1 && !/^(gemini membalas|gemini is responding|gemini adalah ai|gemini can make mistakes|masih mengirim|sending)/i.test(s));
   }
   return texts.slice(-80);
 };
