@@ -1778,7 +1778,7 @@ fun parseMessages(raw: String?): List<GroupMessage> {
 
 private fun defaultActors(): List<Actor> = listOf(
         Actor("gemini", "Gemini", "Google Gemini", "account",
-            "gemini", service = "gemini"),
+            "gemini", service = "gemini", job = "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi."),
         Actor("scout", "Scout", "Koordinator", "account", "scout",
             job = "Koordinator grup: membagi tugas, merangkum " +
                 "hasil, memastikan keputusan akhir jelas."),

@@ -58,7 +58,7 @@ const invoke=window.__TAURI__.core.invoke;
 const $=id=>document.getElementById(id);
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
-const geminiDefault={id:"gemini",name:"Gemini",role:"Google Gemini",kind:"account",accountId:"gemini",persona:"",job:"Google Gemini",service:"gemini",enabled:true,skillMD:"",taskMD:"",agentsMD:""};
+const geminiDefault={id:"gemini",name:"Gemini",role:"Google Gemini",kind:"account",accountId:"gemini",persona:"",job:"Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.",service:"gemini",enabled:true,skillMD:"",taskMD:"",agentsMD:""};
 let actors=load("actors",null)||[geminiDefault,
  {id:"scout",name:"Scout",role:"Koordinator",kind:"account",accountId:"scout",persona:"",job:"Koordinator grup: membagi tugas, merangkum hasil, memastikan keputusan akhir jelas."},
  {id:"agent-arsitek",name:"Arsitek",role:"Desain & arsitektur",kind:"agent",accountId:"scout",persona:"",job:"Desain & arsitektur: rancangan dan keputusan desain. Bukan menulis kode produksi."},
