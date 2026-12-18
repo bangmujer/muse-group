@@ -79,6 +79,15 @@ struct ContentView: View {
                                                 .secondary)
                                         attachmentView(message)
                                         markdown(message.text)
+                                        if let reactions =
+                                            message.reactions,
+                                           !reactions.isEmpty {
+                                            Text(reactions
+                                                .joined(
+                                                    separator:
+                                                        " "))
+                                                .font(.caption)
+                                        }
                                         if let pid =
                                             message.permissionId {
                                             PermissionCardView(
@@ -122,6 +131,35 @@ struct ContentView: View {
                                 .onTapGesture {
                                     if selectingChat {
                                         toggleChat(message.id)
+                                    }
+                                }
+                                .contextMenu {
+                                    ForEach(
+                                        ["👍","❤️","🔥","✅","👀"],
+                                        id: \.self) { emoji in
+                                        Button(emoji) {
+                                            store.react(
+                                                message,
+                                                emoji: emoji)
+                                        }
+                                    }
+                                    Button {
+                                        composer =
+                                            "> \(message.from): " +
+                                            "\(String(message.text.prefix(80)))\n"
+                                    } label: {
+                                        Label("Balas kutip",
+                                              systemImage:
+                                                "arrowshape.turn.up.left")
+                                    }
+                                    Button {
+                                        store.decisionToTasks(
+                                            message)
+                                    } label: {
+                                        Label(
+                                            "Jadikan tugas",
+                                            systemImage:
+                                                "checklist")
                                     }
                                 }
                             }
@@ -1353,6 +1391,31 @@ struct TopicChatView: View {
                         .onTapGesture {
                             if selecting {
                                 toggle(message.id)
+                            }
+                        }
+                        .contextMenu {
+                            ForEach(["👍","❤️","🔥","✅","👀"],
+                                    id: \.self) { emoji in
+                                Button(emoji) {
+                                    store.react(
+                                        message, emoji: emoji,
+                                        topicId: topicId)
+                                }
+                            }
+                            Button {
+                                composer =
+                                    "> \(message.from): " +
+                                    "\(String(message.text.prefix(80)))\n"
+                            } label: {
+                                Label("Balas kutip",
+                                      systemImage:
+                                        "arrowshape.turn.up.left")
+                            }
+                            Button {
+                                store.decisionToTasks(message)
+                            } label: {
+                                Label("Keputusan jadi tugas",
+                                      systemImage: "checklist")
                             }
                         }
                     }

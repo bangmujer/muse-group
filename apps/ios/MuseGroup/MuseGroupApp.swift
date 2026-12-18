@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import WebKit
 import AVFoundation
+import UserNotifications
 
 // Muse Group iOS: banyak akun Muse asli dalam satu grup.
 // Tiap akun = WKWebView muse.ai dengan WKWebsiteDataStore
@@ -89,6 +90,8 @@ struct GroupMessage: Identifiable, Codable {
     /// Kartu izin berbagi: id permintaan izin pada
     /// pesan kartu ini, bila ada.
     var permissionId: UUID? = nil
+    var reactions: [String]? = nil
+    var quote: String? = nil
 }
 
 /// Permintaan izin agent membagikan memory/file/info
@@ -679,6 +682,63 @@ final class GroupStore: ObservableObject {
 
     func cancelSend() { sendTask?.cancel() }
 
+    func notifyReply(_ name: String, _ text: String) {
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(
+            options: [.alert, .sound, .badge]) { _, _ in }
+        let content = UNMutableNotificationContent()
+        content.title = "Muse Group · @\(name)"
+        content.body = String(text.prefix(160))
+        content.sound = .default
+        center.add(UNNotificationRequest(
+            identifier: UUID().uuidString,
+            content: content, trigger: nil))
+    }
+
+    func react(_ message: GroupMessage,
+               emoji: String, topicId: UUID? = nil) {
+        func toggle(_ list: inout [GroupMessage]) {
+            guard let i = list.firstIndex(
+                where: { $0.id == message.id })
+            else { return }
+            var reactions = list[i].reactions ?? []
+            if reactions.contains(emoji) {
+                reactions.removeAll { $0 == emoji }
+            } else {
+                reactions.append(emoji)
+            }
+            list[i].reactions = reactions
+        }
+        if let topicId,
+           let i = topics.firstIndex(
+               where: { $0.id == topicId }) {
+            toggle(&topics[i].messages)
+        } else {
+            toggle(&messages)
+        }
+        save()
+    }
+
+    /// Keputusan diskusi sekali tap jadi tugas:
+    /// baris-baris keputusan jadi tugas per agent
+    /// yang disebut, atau belum ditugaskan.
+    func decisionToTasks(_ message: GroupMessage) {
+        let lines = message.text
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(
+                in: .whitespaces) }
+            .filter { !$0.isEmpty && !$0.hasPrefix("#") }
+        for line in lines.prefix(10) {
+            let assignee = actors.first {
+                line.lowercased().contains(
+                    "@" + $0.name.lowercased())
+            }?.name ?? ""
+            addTask(String(line.prefix(140)),
+                    assignee: assignee)
+        }
+        status = "Keputusan dijadikan tugas di tab Tugas."
+    }
+
     static func permissionAsk(
         in reply: String) -> String? {
         guard let start = reply.range(of: "[IZIN:"),
@@ -834,6 +894,7 @@ final class GroupStore: ObservableObject {
         }
         append(GroupMessage(from: actor.name, text: reply),
                topicId: topicId)
+        notifyReply(actor.name, reply)
         if let what = Self.permissionAsk(in: reply) {
             let request = PermissionRequest(
                 actorId: actor.id,
