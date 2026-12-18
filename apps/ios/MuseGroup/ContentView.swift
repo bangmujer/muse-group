@@ -75,6 +75,12 @@ struct ContentView: View {
                                                 .secondary)
                                         attachmentView(message)
                                         markdown(message.text)
+                                        if let pid =
+                                            message.permissionId {
+                                            PermissionCardView(
+                                                store: store,
+                                                permissionId: pid)
+                                        }
                                         Text(mgStamp(message.at))
                                             .font(.caption2)
                                             .foregroundStyle(
@@ -810,6 +816,31 @@ struct AccountDetailView: View {
                     Text("Agent @\(account.name) " +
                          "(\(agents.count))")
                 }
+                if !grants.isEmpty {
+                    Section {
+                        ForEach(grants) { grant in
+                            HStack {
+                                VStack(
+                                    alignment: .leading) {
+                                    Text("@\(grant.actorName)")
+                                        .bold()
+                                    Text(grant.what)
+                                        .font(.caption)
+                                        .foregroundStyle(
+                                            .secondary)
+                                }
+                                Spacer()
+                                Button("Cabut",
+                                       role: .destructive) {
+                                    store.revokeGrant(grant)
+                                }
+                                .font(.caption)
+                            }
+                        }
+                    } header: {
+                        Text("Izin berbagi selamanya")
+                    }
+                }
             }
         }
         .navigationTitle(account.map {
@@ -860,6 +891,12 @@ struct AccountDetailView: View {
         store.actors.filter {
             $0.kind == "agent" &&
             $0.accountId == accountId
+        }
+    }
+    private var grants: [PermissionGrant] {
+        let ids = Set([accountId] + agents.map { $0.id })
+        return store.permissionGrants.filter {
+            ids.contains($0.actorId)
         }
     }
 }
@@ -1008,6 +1045,65 @@ struct AttachmentChip: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.ultraThinMaterial)
+    }
+}
+
+/// Kartu izin berbagi di chat grup: pemilik tap
+/// Izinkan Sekali / Izinkan Selamanya / Tolak.
+struct PermissionCardView: View {
+    @ObservedObject var store: GroupStore
+    let permissionId: UUID
+    var body: some View {
+        if let request = store.permissionRequests
+            .first(where: { $0.id == permissionId }) {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Izin berbagi",
+                      systemImage: "lock.shield")
+                    .font(.caption.bold())
+                Text("@\(request.actorName) mau " +
+                     "membagikan ke grup: " +
+                     "\(request.what)")
+                    .font(.subheadline)
+                if let decision = request.decision {
+                    Text(decision == "sekali"
+                        ? "✓ Diizinkan sekali"
+                        : decision == "selamanya"
+                            ? "✓ Diizinkan selamanya"
+                            : "✗ Ditolak")
+                        .font(.caption.bold())
+                        .foregroundStyle(.secondary)
+                } else {
+                    HStack(spacing: 8) {
+                        Button("Izinkan Sekali") {
+                            store.decidePermission(
+                                request,
+                                decision: "sekali")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button("Selamanya") {
+                            store.decidePermission(
+                                request,
+                                decision: "selamanya")
+                        }
+                        .buttonStyle(.bordered)
+                        Button("Tolak",
+                               role: .destructive) {
+                            store.decidePermission(
+                                request,
+                                decision: "tolak")
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                    .font(.caption)
+                }
+            }
+            .padding(12)
+            .background(.ultraThinMaterial,
+                        in: RoundedRectangle(
+                            cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16)
+                .stroke(.orange.opacity(0.5)))
+        }
     }
 }
 
@@ -1201,13 +1297,24 @@ struct TopicChatView: View {
                                         .font(.title3)
                                 }
                             }
-                            MessageBubbleView(
-                                message: message,
-                                online: store.online
-                                    .contains(message.from),
-                                thumb: store.actors.first {
-                                    $0.name == message.from
-                                }?.avatarThumb)
+                            VStack(alignment: .leading) {
+                                MessageBubbleView(
+                                    message: message,
+                                    online: store.online
+                                        .contains(
+                                            message.from),
+                                    thumb: store.actors
+                                        .first {
+                                            $0.name ==
+                                                message.from
+                                        }?.avatarThumb)
+                                if let pid =
+                                    message.permissionId {
+                                    PermissionCardView(
+                                        store: store,
+                                        permissionId: pid)
+                                }
+                            }
                         }
                         .contentShape(Rectangle())
                         .onTapGesture {

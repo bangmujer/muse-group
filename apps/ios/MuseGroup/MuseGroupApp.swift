@@ -83,6 +83,31 @@ struct GroupMessage: Identifiable, Codable {
     var attachmentName: String? = nil
     /// Thumbnail JPEG kecil (base64) untuk pratinjau foto.
     var attachmentThumb: String? = nil
+    /// Kartu izin berbagi: id permintaan izin pada
+    /// pesan kartu ini, bila ada.
+    var permissionId: UUID? = nil
+}
+
+/// Permintaan izin agent membagikan memory/file/info
+/// pemiliknya ke grup. Pemilik memutuskan di kartu
+/// chat grup: sekali, selamanya, atau tolak.
+struct PermissionRequest: Identifiable, Codable {
+    var id = UUID()
+    var actorId: String
+    var actorName: String
+    var what: String
+    var topicId: UUID? = nil
+    var decision: String? = nil  // sekali|selamanya|tolak
+    var at = Date()
+}
+
+/// Izin berbagi selamanya per aktor, bisa dicabut.
+struct PermissionGrant: Identifiable, Codable {
+    var id = UUID()
+    var actorId: String
+    var actorName: String
+    var what: String
+    var at = Date()
 }
 
 /// Lampiran yang diteruskan ke jendela muse.ai aktor
@@ -121,6 +146,10 @@ final class GroupStore: ObservableObject {
     @Published var online: Set<String> = []
     var lastError: [String: String] = [:]
     @Published var topics: [Topic] = []
+    @Published var permissionRequests:
+        [PermissionRequest] = []
+    @Published var permissionGrants:
+        [PermissionGrant] = []
     @Published var tasks: [TaskItem] = []
     @Published var notes: String = "Aturan grup:\n" +
         "1. Sebut nama di awal balasan.\n" +
@@ -449,6 +478,49 @@ final class GroupStore: ObservableObject {
         }
     }
 
+    private func grantsText(_ actor: Actor) -> String {
+        let mine = permissionGrants.filter {
+            $0.actorId == actor.id
+        }
+        guard !mine.isEmpty else { return "" }
+        return " Pemilik sudah mengizinkan SELAMANYA " +
+            "kamu membagikan: " +
+            mine.map { $0.what }.joined(separator: "; ") +
+            " — untuk itu tidak perlu minta izin lagi."
+    }
+
+    func decidePermission(_ request: PermissionRequest,
+                          decision: String) {
+        guard let i = permissionRequests.firstIndex(
+            where: { $0.id == request.id }),
+              permissionRequests[i].decision == nil
+        else { return }
+        permissionRequests[i].decision = decision
+        if decision == "selamanya" {
+            permissionGrants.append(PermissionGrant(
+                actorId: request.actorId,
+                actorName: request.actorName,
+                what: request.what))
+        }
+        save()
+        let label = decision == "sekali"
+            ? "DIIZINKAN SEKALI"
+            : decision == "selamanya"
+                ? "DIIZINKAN SELAMANYA" : "DITOLAK"
+        send("@\(request.actorName) [Keputusan izin: " +
+             "\(label)] untuk membagikan: " +
+             "\(request.what). " +
+             (decision == "tolak"
+                ? "Jangan bagikan itu ke grup."
+                : "Silakan bagikan sekarang ke grup."),
+             topicId: request.topicId)
+    }
+
+    func revokeGrant(_ grant: PermissionGrant) {
+        permissionGrants.removeAll { $0.id == grant.id }
+        save()
+    }
+
     func remove(_ actor: Actor) {
         actors.removeAll { $0.id == actor.id }
         webViews[actor.id] = nil
@@ -519,6 +591,18 @@ final class GroupStore: ObservableObject {
     }
 
     func cancelSend() { sendTask?.cancel() }
+
+    static func permissionAsk(
+        in reply: String) -> String? {
+        guard let start = reply.range(of: "[IZIN:"),
+              let end = reply.range(
+                of: "]",
+                range: start.upperBound..<reply.endIndex)
+        else { return nil }
+        let what = reply[start.upperBound..<end.lowerBound]
+            .trimmingCharacters(in: .whitespaces)
+        return what.isEmpty ? nil : what
+    }
 
     static func thumbnailBase64(
         _ attachment: RelayAttachment) -> String? {
@@ -627,6 +711,15 @@ final class GroupStore: ObservableObject {
             "lalu minta bantuan dengan menyebut @nama " +
             "agent yang tepat. Anggota lain: " +
             "\(roster).\n" +
+            "ATURAN IZIN BERBAGI: Sebelum membagikan " +
+            "memory, file, atau info pribadi pemilik " +
+            "akunmu ke grup, kamu WAJIB minta izin " +
+            "dulu dengan menulis satu baris persis: " +
+            "[IZIN: <apa yang mau dibagikan>] lalu " +
+            "berhenti dan tunggu keputusan pemilik di " +
+            "pesan berikutnya. Jangan bagikan sebelum " +
+            "diizinkan." +
+            grantsText(actor) + "\n" +
             "Jawab HANYA sebagai \(actor.name).\n"
         let topicTitle = topicId.flatMap { id in
             topics.first { $0.id == id }?.title }
@@ -653,6 +746,21 @@ final class GroupStore: ObservableObject {
         }
         append(GroupMessage(from: actor.name, text: reply),
                topicId: topicId)
+        if let what = Self.permissionAsk(in: reply) {
+            let request = PermissionRequest(
+                actorId: actor.id,
+                actorName: actor.name, what: what,
+                topicId: topicId)
+            permissionRequests.append(request)
+            save()
+            append(GroupMessage(
+                from: actor.name,
+                text: "Minta izin membagikan ke grup: " +
+                    what,
+                permissionId: request.id),
+                topicId: topicId)
+            return
+        }
         // Router anti-loop: teruskan @mention, maks 6 lompatan,
         // konfirmasi kosong tidak membangunkan siapa pun.
         guard hop < 6, !isEmptyConfirmation(reply) else { return }
@@ -1172,6 +1280,14 @@ window.__mgInputValue = () =>
             defaults.set(data, forKey: "tasks")
         }
         defaults.set(notes, forKey: "notes")
+        if let data = try? JSONEncoder().encode(
+            permissionRequests) {
+            defaults.set(data, forKey: "permissionRequests")
+        }
+        if let data = try? JSONEncoder().encode(
+            permissionGrants) {
+            defaults.set(data, forKey: "permissionGrants")
+        }
     }
 
     private func load() {
@@ -1192,6 +1308,18 @@ window.__mgInputValue = () =>
         if let data = defaults.data(forKey: "tasks"),
            let saved = try? JSONDecoder().decode(
                [TaskItem].self, from: data) { tasks = saved }
+        if let data = defaults.data(
+            forKey: "permissionRequests"),
+           let saved = try? JSONDecoder().decode(
+               [PermissionRequest].self, from: data) {
+            permissionRequests = saved
+        }
+        if let data = defaults.data(
+            forKey: "permissionGrants"),
+           let saved = try? JSONDecoder().decode(
+               [PermissionGrant].self, from: data) {
+            permissionGrants = saved
+        }
         if let saved = defaults.string(forKey: "notes") {
             notes = saved
         }
