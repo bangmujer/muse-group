@@ -167,13 +167,14 @@ struct ContentView: View {
                             Button {
                                 showingPhotoPicker = true
                             } label: {
-                                Label("Foto",
-                                      systemImage: "photo")
+                                Label("Foto & Video",
+                                      systemImage:
+                                        "photo.on.rectangle")
                             }
                             Button {
                                 showingFilePicker = true
                             } label: {
-                                Label("File",
+                                Label("File (semua jenis)",
                                       systemImage: "doc")
                             }
                         } label: {
@@ -235,11 +236,27 @@ struct ContentView: View {
                 .photosPicker(
                     isPresented: $showingPhotoPicker,
                     selection: $photoItem,
-                    matching: .images)
+                    matching: .any(of: [.images,
+                                         .videos]))
                 .onChange(of: photoItem) { _, item in
                     guard let item else { return }
                     Task {
-                        if let data = try? await item
+                        if item.supportedContentTypes
+                            .contains(where: {
+                                $0.conforms(to: .movie)
+                            }),
+                           let movie = try? await item
+                            .loadTransferable(
+                                type: PickedMovie.self),
+                           let data = try? Data(
+                               contentsOf: movie.url) {
+                            pendingAttachment =
+                                RelayAttachment(
+                                    name: movie.url
+                                        .lastPathComponent,
+                                    mime: "video/mp4",
+                                    data: data)
+                        } else if let data = try? await item
                             .loadTransferable(
                                 type: Data.self) {
                             pendingAttachment =
@@ -921,21 +938,51 @@ struct ActorAvatarView: View {
     }
 }
 
+/// Video dari galeri foto.
+struct PickedMovie: Transferable {
+    let url: URL
+    static var transferRepresentation:
+        some TransferRepresentation {
+        FileRepresentation(contentType: .movie) {
+            movie in
+            SentTransferredFile(movie.url)
+        } importing: { received in
+            let copy = FileManager.default
+                .temporaryDirectory
+                .appendingPathComponent(
+                    received.file.lastPathComponent)
+            try? FileManager.default.removeItem(at: copy)
+            try FileManager.default.copyItem(
+                at: received.file, to: copy)
+            return PickedMovie(url: copy)
+        }
+    }
+}
+
 /// Chip lampiran menunggu terkirim di atas composer.
 struct AttachmentChip: View {
     let attachment: RelayAttachment
     let onRemove: () -> Void
     var body: some View {
         HStack(spacing: 8) {
-            if attachment.mime.hasPrefix("image/"),
-               let image = UIImage(
-                   data: attachment.data) {
+            if let thumb = GroupStore
+                .thumbnailBase64(attachment),
+               let data = Data(base64Encoded: thumb),
+               let image = UIImage(data: data) {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
                     .frame(width: 44, height: 44)
                     .clipShape(RoundedRectangle(
                         cornerRadius: 10))
+                    .overlay {
+                        if attachment.mime
+                            .hasPrefix("video/") {
+                            Image(systemName:
+                                "play.circle.fill")
+                                .foregroundStyle(.white)
+                        }
+                    }
             } else {
                 Image(systemName: "doc.fill")
                     .font(.title2)

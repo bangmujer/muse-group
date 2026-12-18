@@ -522,6 +522,22 @@ final class GroupStore: ObservableObject {
 
     static func thumbnailBase64(
         _ attachment: RelayAttachment) -> String? {
+        if attachment.mime.hasPrefix("video/") {
+            let tmp = FileManager.default
+                .temporaryDirectory
+                .appendingPathComponent(attachment.name)
+            try? attachment.data.write(to: tmp)
+            let asset = AVURLAsset(url: tmp)
+            let gen = AVAssetImageGenerator(asset: asset)
+            gen.appliesPreferredTrackTransform = true
+            guard let cg = try? gen.copyCGImage(
+                at: CMTime(seconds: 0.5,
+                           preferredTimescale: 600),
+                actualTime: nil) else { return nil }
+            return UIImage(cgImage: cg)
+                .jpegData(compressionQuality: 0.7)?
+                .base64EncodedString()
+        }
         guard attachment.mime.hasPrefix("image/"),
               let image = UIImage(data: attachment.data)
         else { return nil }
