@@ -367,6 +367,7 @@ fun MuseGroupApp() {
             List(array.length()) { array.optString(it) }
         }.getOrDefault(emptyList())
     }
+    /** Baris baru beda
      * multiset terhadap snapshot sebelum kirim; semua
      * paragraf respons baru yang berurutan digabung
      * (Gemini dll memecah balasan per paragraf) — persis
