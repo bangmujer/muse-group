@@ -296,9 +296,7 @@ final class GroupStore: ObservableObject {
                 } else if !busy,
                           let parked = actor.parkedURL
                             ?? actor.lastURL
-                            ?? (actor.kind == "account"
-                                ? serviceHome(actor)
-                                : nil),
+                            ?? serviceHome(actor),
                           let url = URL(string: parked) {
                     // Sering keputus: composer hilang
                     // (halaman tertidur/berpindah). Pulihkan
@@ -1431,13 +1429,13 @@ window.__mgRows = () => {
     '[class*="message"],[class*="bubble"]');
   let texts = [...nodes]
     .map(n => (n.innerText || '').trim())
-    .filter(s => s.length > 0 && !/^(gemini membalas|gemini is responding|gemini adalah ai|gemini can make mistakes|masih mengirim|sending)/i.test(s));
+    .filter(s => s.length > 0 && !/^(percakapan dengan gemini|conversation with gemini|gemini membalas|gemini is responding|gemini adalah ai|gemini can make mistakes|masih mengirim|sending)/i.test(s));
   texts = texts.filter((s, i) =>
     !texts.some((o, j) => j !== i && s.length > o.length &&
       s.includes(o)));
   if (texts.length < 2) {
     texts = (root.innerText || '').split('\\n')
-      .map(s => s.trim()).filter(s => s.length > 1 && !/^(gemini membalas|gemini is responding|gemini adalah ai|gemini can make mistakes|masih mengirim|sending)/i.test(s));
+      .map(s => s.trim()).filter(s => s.length > 1 && !/^(percakapan dengan gemini|conversation with gemini|gemini membalas|gemini is responding|gemini adalah ai|gemini can make mistakes|masih mengirim|sending)/i.test(s));
   }
   return texts.slice(-80);
 };
