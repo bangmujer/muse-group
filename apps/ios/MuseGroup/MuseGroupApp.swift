@@ -148,8 +148,8 @@ final class GroupStore: ObservableObject {
     @Published var actors: [Actor] = [
         Actor(id: "gemini", name: "Gemini",
               role: "Google Gemini", kind: "account",
-              accountId: "gemini", service: "gemini",
-              job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi."),
+              accountId: "gemini",
+              job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "gemini"),
         Actor(id: "scout", name: "Scout", role: "Koordinator",
               kind: "account", accountId: "scout"),
         Actor(id: "agent-arsitek", name: "Arsitek",
@@ -1711,8 +1711,7 @@ window.__mgInputValue = () =>
                       role: "Google Gemini",
                       kind: "account",
                       accountId: "gemini",
-                      service: "gemini",
-                      job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi."),
+                      job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "gemini"),
             ]
             for d in defaults
             where !actors.contains(where: {
