@@ -827,6 +827,15 @@ struct AccountDetailView: View {
                                             .secondary)
                                 }
                                 Spacer()
+                                Toggle("", isOn: Binding(
+                                    get: {
+                                        agent.enabled != false
+                                    },
+                                    set: {
+                                        store.setEnabled(
+                                            agent, $0)
+                                    }))
+                                    .labelsHidden()
                                 Button {
                                     Task {
                                         fixMessage =

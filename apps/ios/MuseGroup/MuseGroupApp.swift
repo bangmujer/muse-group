@@ -35,6 +35,9 @@ struct Actor: Identifiable, Codable, Hashable {
     /// Hasil kalibrasi terakhir (composer/tombol kirim/
     /// balasan terdeteksi) untuk status siap agent.
     var calibration: String? = nil
+    /// Agent bisa dihidupkan/dimatikan dari menu Kru;
+    /// yang mati tidak dibangunkan @all/@nama.
+    var enabled: Bool? = true
 }
 
 struct Topic: Identifiable, Codable {
@@ -494,6 +497,14 @@ final class GroupStore: ObservableObject {
         }
     }
 
+    func setEnabled(_ actor: Actor, _ on: Bool) {
+        if let i = actors.firstIndex(
+            where: { $0.id == actor.id }) {
+            actors[i].enabled = on
+            save()
+        }
+    }
+
     func setJob(_ actor: Actor, job: String) {
         if let i = actors.firstIndex(
             where: { $0.id == actor.id }) {
@@ -713,8 +724,9 @@ final class GroupStore: ObservableObject {
         let participants = topicId.flatMap { id in
             topics.first { $0.id == id }?.participantIds
         } ?? []
-        let pool = participants.isEmpty ? actors
-            : actors.filter {
+        let alive = actors.filter { $0.enabled != false }
+        let pool = participants.isEmpty ? alive
+            : alive.filter {
                 participants.contains($0.id)
             }
         let lower = " " + text.lowercased() + " "
