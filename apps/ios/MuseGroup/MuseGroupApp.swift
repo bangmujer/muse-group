@@ -407,10 +407,6 @@ final class GroupStore: ObservableObject {
             return nil
         }
         let beforeRows = await rows(view)
-        let json = (try? JSONSerialization.data(
-            withJSONObject: [text]))
-            .flatMap { String(data: $0, encoding: .utf8) }
-            ?? "[\"\"]"
         // Isi kolom: coba sampai 3x. Editor muse.ai adalah
         // contenteditable di webview tersembunyi; fokus dan
         // seleksi bisa belum siap pada percobaan pertama.
@@ -424,8 +420,15 @@ final class GroupStore: ObservableObject {
                 try? await Task.sleep(
                     nanoseconds: 700_000_000)
             }
-            let filled = try? await view.evaluateJavaScript(
-                "window.__mgFill(\(json)[0])")
+            // __mgFill async (ada sleep antar strategi):
+            // evaluateJavaScript TIDAK menunggu Promise,
+            // hasilnya nil walau kolom terisi — itu sebabnya
+            // teks nyangkut di composer dan tidak terkirim.
+            // callAsyncJavaScript menunggu Promise-nya.
+            let filled = try? await view.callAsyncJavaScript(
+                "return await window.__mgFill(text);",
+                arguments: ["text": text],
+                in: nil, contentWorld: .page)
             if let s = filled as? String {
                 fillDiag = s
                 if s.contains("\"ok\":true") {
@@ -441,14 +444,20 @@ final class GroupStore: ObservableObject {
                 "terverifikasi. \(fillDiag)"
             return nil
         }
-        // Enter dulu, verifikasi terkirim; tombol cadangan.
+        // Tombol kirim dulu (Enter di composer mobile
+        // sering cuma membuat baris baru), Enter cadangan.
         _ = try? await view.evaluateJavaScript(
-            "window.__mgEnter()")
+            "window.__mgClickSend()")
         var sent = await verifySent(view, probe: probe)
         if !sent {
             _ = try? await view.evaluateJavaScript(
-                "window.__mgClickSend()")
+                "window.__mgEnter()")
             sent = await verifySent(view, probe: probe)
+            if !sent {
+                _ = try? await view.evaluateJavaScript(
+                    "window.__mgClickSend()")
+                sent = await verifySent(view, probe: probe)
+            }
         }
         guard sent else {
             lastError[actor.name] = "kirim tidak terverifikasi"; status = "Pesan ke \(actor.name) tidak terverifikasi " +
