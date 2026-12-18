@@ -294,10 +294,11 @@ final class GroupStore: ObservableObject {
                     now.insert(actor.name)
                     missingComposer[actor.id] = 0
                 } else if !busy,
-                          let parked = actor.parkedURL
+                          let url = URL(string:
+                            actor.parkedURL
                             ?? actor.lastURL
-                            ?? serviceHome(actor),
-                          let url = URL(string: parked) {
+                            ?? serviceHome(actor)) {
+                    let parked = url.absoluteString
                     // Sering keputus: composer hilang
                     // (halaman tertidur/berpindah). Pulihkan
                     // otomatis ke side chat parkir, maks
