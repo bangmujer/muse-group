@@ -1,195 +1,349 @@
 <!doctype html>
-<html lang="id">
-<head>
-<meta charset="utf-8">
+<html lang="id"><head><meta charset="utf-8">
 <title>Muse Group</title>
 <style>
-  body{font-family:"Segoe UI",system-ui,sans-serif;margin:0;
-    display:flex;height:100vh}
-  aside{width:260px;padding:16px;border-right:1px solid #8884;
-    overflow:auto}
-  main{flex:1;display:flex;flex-direction:column}
-  #feed{flex:1;overflow:auto;padding:16px}
-  .card{border:1px solid #8884;border-radius:16px;
-    padding:12px;margin-bottom:10px}
-  footer{display:flex;gap:8px;padding:12px}
-  input{flex:1;padding:10px;border-radius:12px}
-  button{padding:8px 14px;border-radius:12px;cursor:pointer}
-  .member{padding:8px 0;border-bottom:1px solid #8883}
-  pre{overflow-x:auto;background:#8882;padding:10px;
-    border-radius:12px}
-  table{border-collapse:collapse}
-  th,td{border:1px solid #8886;padding:6px}
-</style>
-</head>
-<body>
+:root{color-scheme:light dark}
+body{font-family:system-ui,"Segoe UI",sans-serif;margin:0;display:flex;height:100vh}
+aside{width:230px;padding:14px;border-right:1px solid #8884;overflow:auto}
+main{flex:1;display:flex;flex-direction:column;min-width:0}
+nav button{display:block;width:100%;text-align:left;margin:4px 0}
+button{padding:8px 12px;border-radius:12px;cursor:pointer;border:1px solid #8885;background:#8882}
+button.primary{background:#2563eb;color:#fff}
+input,textarea,select{padding:10px;border-radius:12px;border:1px solid #8886}
+#feed{flex:1;overflow:auto;padding:16px}
+.card{border:1px solid #8884;border-radius:16px;padding:12px;margin-bottom:10px}
+.boss{background:#2563eb22}
+footer{padding:12px;border-top:1px solid #8884}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.grow{flex:1}
+pre{overflow-x:auto;background:#111;color:#eee;padding:10px;border-radius:12px}
+table{border-collapse:collapse}th,td{border:1px solid #8886;padding:6px}
+.chip{border-radius:999px}
+.avatar{width:34px;height:34px;border-radius:50%;object-fit:cover;vertical-align:middle}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#999}
+.dot.on{background:#22c55e}
+small{opacity:.75}
+.permit{border:1px solid #f59e0b}
+</style></head><body>
 <aside>
-  <h1>Muse Group</h1>
-  <div id="members"></div>
-  <p>
-    <button id="addAccount">+ Tambah Akun</button>
-    <button id="addAgent">+ Agent (1 akun)</button>
-  </p>
-  <button id="guide">Panduan (Guide)</button>
-  <p><small>Rust + Tauri · tiap akun login sendiri di jendelanya</small></p>
+<h1>Muse Group</h1>
+<nav id="tabs"></nav>
+<p><button id="guide">Panduan</button></p>
+<p><small>Desktop Rust + Tauri · paritas iOS · tiap akun login sendiri</small></p>
 </aside>
 <main>
-  <div id="status" style="padding:8px 16px"></div>
-  <section id="feed"></section>
-  <footer>
-    <input id="composer" placeholder="Pesan grup… @agent, @akun, @all">
-    <button id="send">Kirim</button>
-  </footer>
+<div id="status" style="padding:8px 16px"></div>
+<section id="feed"></section>
+<footer id="composerWrap">
+<div id="mention"></div><div id="attachChip"></div>
+<div class="row">
+<button id="attachBtn">+ Foto/Video/File</button>
+<input type="file" id="fileInput" hidden>
+<input id="composer" class="grow" placeholder="Pesan grup… @agent, @akun, @all">
+<button id="send" class="primary">Kirim</button>
+</div></footer>
 </main>
 <script>
-const invoke = window.__TAURI__.core.invoke;
-const esc = s => String(s).replace(/[&<>"]/g,
-  c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-let actors = JSON.parse(localStorage.getItem("actors") || "null") || [
-  {id:"scout",name:"Scout",role:"Koordinator",kind:"account",
-   accountId:"scout",persona:""},
-  {id:"agent-arsitek",name:"Arsitek",role:"Desain",kind:"agent",
-   accountId:"scout",persona:"Fokus rancangan dan keputusan desain."},
-  {id:"agent-engineer",name:"Engineer",role:"Implementasi",
-   kind:"agent",accountId:"scout",
-   persona:"Fokus menulis dan memperbaiki kode."},
-  {id:"agent-qa",name:"QA",role:"Pengujian",kind:"agent",
-   accountId:"scout",persona:"Fokus menguji dan mencari bug."},
-];
-let messages = JSON.parse(localStorage.getItem("messages") || "[]");
-let busy = false;
-const $ = id => document.getElementById(id);
-const save = () => {
-  localStorage.setItem("actors", JSON.stringify(actors));
-  localStorage.setItem("messages",
-    JSON.stringify(messages.slice(-500)));
-};
-function inlineMd(s){return esc(s)
-  .replace(/\*\*([^*]+)\*\*/g,"<b>$1</b>")
-  .replace(/~~([^~]+)~~/g,"<s>$1</s>")
-  .replace(/\*([^*]+)\*/g,"<i>$1</i>")
-  .replace(/`([^`]+)`/g,"<code>$1</code>");}
-function renderMarkdown(text){
-  const lines=String(text).split("\n");let html="",i=0;
-  const cells=r=>r.trim().replace(/^\||\|$/g,"").split("|")
-    .map(c=>c.trim());
-  while(i<lines.length){
-    const tr=lines[i].trim();
-    if(tr.startsWith("```")){
-      const code=[];i++;
-      while(i<lines.length&&!lines[i].trim().startsWith("```"))
-        code.push(lines[i++]);
-      i++;html+="<pre>"+esc(code.join("\n"))+"</pre>";
-    }else if(tr.startsWith("|")&&i+1<lines.length&&
-        lines[i+1].includes("---")){
-      const rows=[cells(tr)];i+=2;
-      while(i<lines.length&&lines[i].trim().startsWith("|"))
-        rows.push(cells(lines[i++]));
-      html+="<table>"+rows.map((row,ri)=>"<tr>"+row.map(c=>
-        (ri?"<td>":"<th>")+inlineMd(c)+(ri?"</td>":"</th>"))
-        .join("")+"</tr>").join("")+"</table>";
-    }else if(/^#{1,6}\s/.test(tr)){
-      const lv=tr.match(/^#+/)[0].length;
-      html+="<h"+lv+">"+inlineMd(tr.slice(lv).trim())+"</h"+lv+">";i++;
-    }else if(tr==="---"){html+="<hr>";i++;}
-    else if(tr.startsWith("- ")){
-      html+="<div>• "+inlineMd(tr.slice(2))+"</div>";i++;
-    }else if(tr){html+="<p>"+inlineMd(lines[i])+"</p>";i++;}
-    else i++;
-  }
-  return html;
+const invoke=window.__TAURI__.core.invoke;
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+let actors=load("actors",null)||[
+ {id:"scout",name:"Scout",role:"Koordinator",kind:"account",accountId:"scout",persona:"",job:"Koordinator grup: membagi tugas, merangkum hasil, memastikan keputusan akhir jelas."},
+ {id:"agent-arsitek",name:"Arsitek",role:"Desain & arsitektur",kind:"agent",accountId:"scout",persona:"",job:"Desain & arsitektur: rancangan dan keputusan desain. Bukan menulis kode produksi."},
+ {id:"agent-engineer",name:"Engineer",role:"Implementasi",kind:"agent",accountId:"scout",persona:"",job:"Implementasi: menulis dan memperbaiki kode sesuai rancangan."},
+ {id:"agent-qa",name:"QA",role:"Pengujian",kind:"agent",accountId:"scout",persona:"",job:"Pengujian: menguji, mencari bug, memverifikasi perbaikan."}];
+let messages=load("messages",[]),topics=load("topics",[]),tasks=load("tasks",[]);
+let notes=localStorage.getItem("notes")||"Aturan grup:\n- @nama/@all membangunkan agent.\n";
+let permits=load("permits",[]),grants=load("grants",[]);
+let tab="Chat",topicId=null,busy=false,pendingAttach=null,selecting=false,selected=new Set();
+const save=()=>{localStorage.setItem("actors",JSON.stringify(actors));
+ localStorage.setItem("messages",JSON.stringify(messages.slice(-500)));
+ localStorage.setItem("topics",JSON.stringify(topics));
+ localStorage.setItem("tasks",JSON.stringify(tasks));
+ localStorage.setItem("notes",notes);
+ localStorage.setItem("permits",JSON.stringify(permits));
+ localStorage.setItem("grants",JSON.stringify(grants));};
+const tokens=t=>Math.max(1,Math.round(String(t).length/4));
+const stamp=t=>new Date(t||Date.now()).toLocaleString("id-ID",{weekday:"long",day:"numeric",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit"});
+function inlineMd(s){return esc(s).replace(/\*\*([^*]+)\*\*/g,"<b>$1</b>").replace(/~~([^~]+)~~/g,"<s>$1</s>").replace(/\*([^*]+)\*/g,"<i>$1</i>").replace(/`([^`]+)`/g,"<code>$1</code>")}
+function md(text){const lines=String(text).split("\n");let h="",i=0;
+ const cells=r=>r.trim().replace(/^\||\|$/g,"").split("|").map(c=>c.trim());
+ while(i<lines.length){const tr=lines[i].trim();
+  if(tr.startsWith("```")){const lang=tr.slice(3).trim()||"kode";const code=[];i++;
+   while(i<lines.length&&!lines[i].trim().startsWith("```"))code.push(lines[i++]);i++;
+   const joined=code.join("\n");
+   h+='<div class="card"><div class="row"><b>'+esc(lang.toUpperCase())+'</b><span class="grow"></span><button data-copy="'+esc(joined)+'">Salin</button></div><pre>'+esc(joined)+"</pre></div>";
+  }else if(tr.startsWith("|")&&i+1<lines.length&&lines[i+1].includes("---")){
+   const rows=[cells(tr)];i+=2;while(i<lines.length&&lines[i].trim().startsWith("|"))rows.push(cells(lines[i++]));
+   h+="<table>"+rows.map((row,ri)=>"<tr>"+row.map(c=>(ri?"<td>":"<th>")+inlineMd(c)+(ri?"</td>":"</th>")).join("")+"</tr>").join("")+"</table>";
+  }else if(/^#{1,6}\s/.test(tr)){const lv=tr.match(/^#+/)[0].length;h+="<h"+lv+">"+inlineMd(tr.slice(lv).trim())+"</h"+lv+">";i++;
+  }else if(tr==="---"||tr==="***"){h+="<hr>";i++;
+  }else if(tr.startsWith("> ")){h+="<blockquote>"+inlineMd(tr.slice(2))+"</blockquote>";i++;
+  }else if(/^[-*]\s/.test(tr)){h+="<div>• "+inlineMd(tr.slice(2))+"</div>";i++;
+  }else if(/^\d+[.)]\s/.test(tr)){h+="<div>"+inlineMd(tr)+"</div>";i++;
+  }else if(tr){h+="<p>"+inlineMd(lines[i])+"</p>";i++;}else i++;}
+ return h;}
+const actorByName=n=>actors.find(a=>a.name===n);
+function avatar(a){if(!a)return"";return a.photo?'<img class="avatar" src="'+a.photo+'">':'<span class="avatar" style="display:inline-flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#6366f1,#06b6d4);color:#fff;font-weight:700">'+esc(a.name[0])+"</span>"}
+function currentMessages(){return topicId?(topics.find(t=>t.id===topicId)?.messages||[]):messages}
+function append(m){if(topicId){const t=topics.find(x=>x.id===topicId);if(t)t.messages.push(m)}else messages.push(m);save();render()}
+function targets(text){const topic=topics.find(t=>t.id===topicId);
+ const pool=topic&&topic.participantIds?.length?actors.filter(a=>topic.participantIds.includes(a.id)):actors;
+ const lower=" "+text.toLowerCase()+" ";
+ if(/@(all|semua)\b/.test(lower)){const w=new Set(pool.filter(a=>a.kind==="agent").map(a=>a.accountId));
+  return pool.filter(a=>a.kind==="agent"||!w.has(a.accountId))}
+ const hit=pool.filter(a=>lower.includes("@"+a.name.toLowerCase()));
+ return hit.length?hit:targets("@all")}
+const emptyConf=t=>{const ok=new Set(["siap","oke","ok","hadir","aman","masuk","diterima","baik","beres","noted","mantap","iya","ya"]);
+ const w=t.toLowerCase().replace(/@[^\s]+/g," ").split(/[^a-z]+/).filter(Boolean);
+ return w.length>=1&&w.length<=4&&w.every(x=>ok.has(x))};
+function jobText(a){return a.job||a.persona||a.role}
+async function deliver(actor,from,text,hop,attach){
+ $("status").textContent="Mengantar ke "+actor.name+"…";
+ if(!actor.parkedUrl){append({from:actor.name,text:"⚠️ Tidak ada balasan (belum diparkir di side chat). Buka tab Kru → @"+actor.name+", parkir di side chat khusus grup, lalu kirim lagi.",at:Date.now()});return}
+ const roster=actors.filter(a=>a.id!==actor.id).map(a=>"@"+a.name+" ("+a.role+")").join(", ");
+ const mine=grants.filter(g=>g.actorId===actor.id);
+ const persona='Kamu adalah '+(actor.kind==="agent"?"agent ":"")+'"'+actor.name+'" ('+actor.role+") di grup Muse Group.\nJOB KAMU: "+jobText(actor)+
+ "\nATURAN KERJA: Kerjakan HANYA sesuai job kamu. Di luar job atau belum bisa, jelaskan kendala lalu minta bantuan @nama agent tepat. Anggota lain: "+roster+
+ ".\nATURAN IZIN BERBAGI: sebelum membagikan memory/file/info pribadi pemilik akunmu, tulis [IZIN: <apa>] lalu berhenti menunggu keputusan."+
+ (mine.length?" Pemilik sudah mengizinkan SELAMANYA: "+mine.map(g=>g.what).join("; "):"")+
+ "\nJawab HANYA sebagai "+actor.name+".\n";
+ const topic=topics.find(t=>t.id===topicId);
+ let reply="";
+ try{reply=await invoke("relay_send",{actorId:actor.id,accountId:actor.accountId,title:actor.name,
+  text:persona+(topic?"[Diskusi: "+topic.title+"]\n":"")+"[Muse Group — dari "+from+"] "+text+"\nBalas di grup; sebut @nama bila perlu.",
+  parkedUrl:actor.parkedUrl,attachment:attach||null});}
+ catch(e){append({from:actor.name,text:"⚠️ Tidak ada balasan ("+e+"). Buka tab Kru → @"+actor.name+", pastikan login dan parkir side chat, lalu kirim lagi.",at:Date.now()});return}
+ if(!reply)return;
+ append({from:actor.name,text:reply,at:Date.now()});
+ if(window.Notification&&Notification.permission==="granted")new Notification("Muse Group · @"+actor.name,{body:reply.slice(0,160)});
+ const ask=reply.match(/\[IZIN:\s*([^\]]+)\]/);
+ if(ask){const req={id:Date.now()+"-"+Math.random(),actorId:actor.id,actorName:actor.name,what:ask[1].trim(),topicId,decision:null};
+  permits.push(req);append({from:actor.name,text:"Minta izin membagikan ke grup: "+req.what,at:Date.now(),permissionId:req.id});save();return}
+ if(hop>=6||emptyConf(reply))return;
+ for(const t of actors.filter(a=>a.id!==actor.id&&reply.toLowerCase().includes("@"+a.name.toLowerCase()))){
+  await new Promise(r=>setTimeout(r,1500));await deliver(t,actor.name,reply,hop+1,null)}
 }
+async function sendText(text,attach){
+ if(busy||(!text&&!attach))return;busy=true;
+ const shown=text||("[Lampiran: "+(attach?.name||"file")+"]");
+ append({from:"Boss",text:shown,at:Date.now(),attachmentName:attach?.name,thumb:attach?.thumb});
+ const lanes={};for(const a of targets(shown))(lanes[a.accountId]??=[]).push(a);
+ await Promise.all(Object.values(lanes).map(async lane=>{
+  for(const a of lane)await deliver(a,"Boss",shown,0,attach)}));
+ $("status").textContent="Selesai.";busy=false;render()}
+function msgCard(m,idx){
+ const a=actorByName(m.from);let h='<div class="card '+(m.from==="Boss"?"boss":"")+'">';
+ if(selecting)h+='<label><input type="checkbox" data-sel="'+idx+'" '+(selected.has(idx)?"checked":"")+'> Pilih</label> ';
+ h+='<div class="row">'+avatar(a)+"<b>"+esc(m.from)+"</b><small>"+stamp(m.at)+" · ≈"+tokens(m.text)+" token (estimasi)</small></div>";
+ if(m.thumb)h+='<div><img src="'+m.thumb+'" style="max-width:320px;border-radius:14px"></div>';
+ else if(m.attachmentName)h+="<div>📎 "+esc(m.attachmentName)+"</div>";
+ h+=md(m.text);
+ if(m.reactions?.length)h+="<div>"+esc(m.reactions.join(" "))+"</div>";
+ if(m.permissionId){const r=permits.find(p=>p.id===m.permissionId);
+  if(r)h+='<div class="card permit"><b>Izin berbagi</b><p>@'+esc(r.actorName)+" mau membagikan: "+esc(r.what)+"</p>"+
+   (r.decision?"<b>"+esc(r.decision)+"</b>":
+   '<button data-permit="'+r.id+':sekali">Izinkan Sekali</button> <button data-permit="'+r.id+':selamanya">Selamanya</button> <button data-permit="'+r.id+':tolak">Tolak</button>')+"</div>"}
+ h+='<div class="row">'+["👍","❤️","🔥","✅","👀"].map(e=>'<button data-react="'+idx+":"+e+'">'+e+"</button>").join("")+
+ '<button data-quote="'+idx+'">Balas kutip</button><button data-decision="'+idx+'">Keputusan jadi tugas</button></div></div>';
+ return h}
+function bindFeed(){
+ document.querySelectorAll("[data-copy]").forEach(b=>b.onclick=()=>navigator.clipboard.writeText(b.dataset.copy));
+ document.querySelectorAll("[data-sel]").forEach(c=>c.onchange=()=>{const i=+c.dataset.sel;c.checked?selected.add(i):selected.delete(i);render()});
+ document.querySelectorAll("[data-react]").forEach(b=>b.onclick=()=>{const[i,e]=b.dataset.react.split(":");const m=currentMessages()[+i];
+  m.reactions=m.reactions||[];m.reactions=m.reactions.includes(e)?m.reactions.filter(x=>x!==e):[...m.reactions,e];save();render()});
+ document.querySelectorAll("[data-quote]").forEach(b=>b.onclick=()=>{const m=currentMessages()[+b.dataset.quote];
+  $("composer").value="> "+m.from+": "+m.text.slice(0,80)+"\n";$("composer").focus()});
+ document.querySelectorAll("[data-decision]").forEach(b=>b.onclick=()=>{const m=currentMessages()[+b.dataset.decision];
+  m.text.split("\n").map(s=>s.trim()).filter(s=>s&&!s.startsWith("#")).slice(0,10).forEach(line=>{
+   const asg=actors.find(a=>line.toLowerCase().includes("@"+a.name.toLowerCase()))?.name||"";
+   tasks.unshift({title:line.slice(0,140),assignee:asg,done:false})});save();$("status").textContent="Keputusan dijadikan tugas."});
+ document.querySelectorAll("[data-permit]").forEach(b=>b.onclick=async()=>{
+  const[id,decision]=b.dataset.permit.split(":");const r=permits.find(p=>p.id===id);if(!r||r.decision)return;
+  r.decision=decision;if(decision==="selamanya")grants.push({id:Date.now()+"",actorId:r.actorId,actorName:r.actorName,what:r.what});
+  save();const label=decision==="sekali"?"DIIZINKAN SEKALI":decision==="selamanya"?"DIIZINKAN SELAMANYA":"DITOLAK";
+  const keep=topicId;topicId=r.topicId||null;
+  await sendText("@"+r.actorName+" [Keputusan izin: "+label+"] untuk membagikan: "+r.what+". "+(decision==="tolak"?"Jangan bagikan.":"Silakan bagikan sekarang."),null);
+  topicId=keep;render()});
+}
+const PLUGINS=[
+ ["GitHub","Repo, commit, Actions, push",["cek repo GitHub kita dan status Actions terakhir","perbaiki error build terakhir lalu push ulang, pantau sampai hijau","review kode terakhir sesuai job kamu"]],
+ ["Gmail","Baca, cari, balas email",["cek email penting hari ini dan rangkum","cari email tentang topik berikutnya"]],
+ ["Kalender","Jadwal dan pengingat",["cek jadwal hari ini","buatkan pengingat sesuai pesan berikutku"]],
+ ["Drive & Docs","File dan dokumen",["cari file tentang topik berikutnya","buatkan dokumen sesuai arahan berikutku"]],
+ ["Browser","Riset dan cek situs live",["riset web tentang topik berikutnya, sertakan sumber","buka dan cek situs yang kusebut berikutnya"]],
+ ["Komputer & File","Terminal, file, bangun aplikasi",["bangun fitur sesuai arahan berikutku","cek file proyek dan laporkan kondisinya"]],
+ ["Skill","Skill khusus agent",["skill apa saja yang kamu punya untuk job kamu?"]],
+ ["VPS / SSH","Server dan deploy",["cek kondisi server/VPS kita","deploy versi terbaru sesuai arahan berikutku"]],
+ ["Media","Gambar, video, audio",["buatkan gambar sesuai deskripsi berikutku","buatkan podcast tentang topik berikutnya"]],
+ ["Memory","Ingatan pemilik akun",["ingat hal yang kusebut berikutnya","apa yang kamu ingat tentang proyek ini? Minta izin dulu sebelum membagikan info pribadi"]]];
 function render(){
-  $("members").innerHTML = actors.map(a =>
-    '<div class="member"><b>@'+esc(a.name)+"</b><br><small>"+
-    esc(a.role)+" · "+(a.kind==="agent"?"agent 1 akun":"akun Muse")+
-    '</small><br><button data-open="'+a.id+'">Buka jendela</button></div>'
-  ).join("");
-  document.querySelectorAll("[data-open]").forEach(btn =>
-    btn.onclick = () => {
-      const a = actors.find(x => x.id === btn.dataset.open);
-      invoke("open_actor", {actorId:a.id, accountId:a.accountId,
-        title:a.name});
-    });
-  $("feed").innerHTML = messages.map(m =>
-    '<div class="card"><b>'+esc(m.from)+"</b>"+
-    renderMarkdown(m.text)+"</div>").join("");
-  $("feed").scrollTop = $("feed").scrollHeight;
+ $("tabs").innerHTML=["Chat","Diskusi","Tugas","Kru","Plugin","Catatan"].map(t=>
+  '<button data-tab="'+t+'" '+(tab===t?'class="primary"':"")+">"+t+"</button>").join("");
+ document.querySelectorAll("[data-tab]").forEach(b=>b.onclick=()=>{tab=b.dataset.tab;if(tab!=="Diskusi")topicId=null;render()});
+ $("composerWrap").style.display=(tab==="Chat"||(tab==="Diskusi"&&topicId))?"block":"none";
+ const feed=$("feed");
+ if(tab==="Chat"||(tab==="Diskusi"&&topicId)){
+  const list=currentMessages();const topic=topics.find(t=>t.id===topicId);
+  feed.innerHTML=(topic?'<button id="backTopic">← Diskusi</button> <b>'+esc(topic.title)+"</b><div><small>Peserta: "+
+    (topic.participantIds?.length?actors.filter(a=>topic.participantIds.includes(a.id)).map(a=>"@"+a.name).join(" · "):"semua agent")+
+    '</small> <button id="editParticipants">Peserta</button></div>':"")+
+   "<div><small>Total chat ini ≈"+list.reduce((n,m)=>n+tokens(m.text),0)+" token (estimasi)</small> "+
+   '<button id="selectMode">'+(selecting?"Selesai pilih":"Pilih pesan")+'</button> '+
+   (selecting?'<button id="selAll">Pilih semua</button> <button id="selDelete">Hapus ('+selected.size+')</button> <button id="clearAll">Hapus semua</button>':"")+"</div>"+
+   list.map(msgCard).join("");
+  const back=$("backTopic");if(back)back.onclick=()=>{topicId=null;render()};
+  const ep=$("editParticipants");if(ep)ep.onclick=()=>editParticipants(topic);
+  $("selectMode").onclick=()=>{selecting=!selecting;selected.clear();render()};
+  if(selecting){$("selAll").onclick=()=>{selected=new Set(list.map((_,i)=>i));render()};
+   $("selDelete").onclick=()=>{const keep=list.filter((_,i)=>!selected.has(i));
+    if(topicId)topic.messages=keep;else messages=keep;selecting=false;selected.clear();save();render()};
+   $("clearAll").onclick=()=>{if(confirm("Hapus semua chat ini?")){if(topicId)topic.messages=[];else messages=[];selecting=false;save();render()}}}
+ }else if(tab==="Diskusi"){
+  feed.innerHTML="<h2>Diskusi</h2>"+topics.map((t,i)=>'<div class="card"><b>'+esc(t.title)+"</b><div><small>"+
+   (t.messages?.length||0)+" pesan · "+(t.participantIds?.length?t.participantIds.length+" peserta":"semua peserta")+"</small></div>"+
+   (t.messages?.at(-1)?"<div>"+esc(t.messages.at(-1).from+": "+t.messages.at(-1).text.slice(0,120))+"</div>":"")+
+   '<button data-topic="'+t.id+'">Buka</button> <button data-deltopic="'+i+'">Hapus</button></div>').join("")+
+   '<div class="card"><h3>Topik baru</h3><div id="newParticipants">'+
+   actors.map(a=>'<label><input type="checkbox" value="'+a.id+'"> @'+esc(a.name)+"</label> ").join("")+
+   '</div><div class="row"><input id="newTopic" class="grow" placeholder="Judul topik…"><button id="addTopic" class="primary">+ Topik baru</button></div>'+
+   "<small>Kosongkan centang = semua peserta.</small></div>";
+  document.querySelectorAll("[data-topic]").forEach(b=>b.onclick=()=>{topicId=b.dataset.topic;render()});
+  document.querySelectorAll("[data-deltopic]").forEach(b=>b.onclick=()=>{topics.splice(+b.dataset.deltopic,1);save();render()});
+  $("addTopic").onclick=()=>{const title=$("newTopic").value.trim();if(!title)return;
+   const parts=[...document.querySelectorAll("#newParticipants input:checked")].map(x=>x.value);
+   topics.unshift({id:Date.now()+"",title,messages:[],participantIds:parts});save();render()};
+ }else if(tab==="Tugas"){
+  const groups={};tasks.forEach((t,i)=>(groups[t.assignee||""]??=[]).push([t,i]));
+  feed.innerHTML="<h2>Tugas</h2>"+Object.entries(groups).map(([name,items])=>"<h3>"+
+   (name?"Tugas @"+esc(name):"Belum ditugaskan")+"</h3>"+items.map(([t,i])=>
+   '<div class="card"><label><input type="checkbox" data-task="'+i+'" '+(t.done?"checked":"")+"> "+
+   (t.done?"<s>"+esc(t.title)+"</s>":esc(t.title))+"</label> "+
+   (t.assignee&&!t.done?'<button data-sendtask="'+i+'">Kirim ke agent</button>':"")+
+   ' <button data-deltask="'+i+'">Hapus</button></div>').join("")).join("")+
+   '<div class="row"><input id="newTask" class="grow" placeholder="Tugas baru…"><select id="taskAssignee"><option value="">Pilih agent</option>'+
+   actors.map(a=>'<option value="'+esc(a.name)+'">@'+esc(a.name)+"</option>").join("")+
+   '</select><button id="addTask" class="primary">Tambah</button></div>';
+  document.querySelectorAll("[data-task]").forEach(c=>c.onchange=()=>{tasks[+c.dataset.task].done=c.checked;save();render()});
+  document.querySelectorAll("[data-deltask]").forEach(b=>b.onclick=()=>{tasks.splice(+b.dataset.deltask,1);save();render()});
+  document.querySelectorAll("[data-sendtask]").forEach(b=>b.onclick=()=>{const t=tasks[+b.dataset.sendtask];tab="Chat";render();
+   sendText("@"+t.assignee+" Tugas untukmu: "+t.title+". Kerjakan sesuai job kamu; kalau butuh bantuan sebut @nama agent lain.",null)});
+  $("addTask").onclick=()=>{const title=$("newTask").value.trim();if(!title)return;
+   tasks.unshift({title,assignee:$("taskAssignee").value,done:false});save();render()};
+ }else if(tab==="Kru"){
+  const accounts=actors.filter(a=>a.kind==="account");
+  feed.innerHTML="<h2>Akun & Agent</h2>"+accounts.map(acc=>{
+   const agents=actors.filter(a=>a.kind==="agent"&&a.accountId===acc.id);
+   return '<div class="card"><div class="row">'+avatar(acc)+"<b>@"+esc(acc.name)+"</b><small>"+esc(acc.role)+" · ketua akun · "+
+    agents.length+" agent · parkir "+agents.filter(a=>a.parkedUrl).length+"/"+agents.length+"</small></div>"+
+    "<div><small>Job: "+esc(jobText(acc))+"</small></div>"+actorButtons(acc)+
+    agents.map(a=>'<div class="card"><div class="row">'+avatar(a)+"<b>@"+esc(a.name)+"</b><small>"+esc(a.role)+" · "+
+     (a.parkedUrl?"parkir side chat ✓":"belum parkir ⚠️")+"</small></div><div><small>Job: "+esc(jobText(a))+"</small></div>"+
+     "<div><small>Status siap: "+esc(a.health||"belum diperiksa")+"</small></div>"+actorButtons(a)+"</div>").join("")+
+    '<button data-addagent="'+acc.id+'">+ Tambah agent di akun ini</button></div>'}).join("")+
+   '<button id="addAccount" class="primary">+ Tambah Akun</button>'+
+   (grants.length?"<h3>Izin berbagi selamanya</h3>"+grants.map((g,i)=>'<div class="card">@'+esc(g.actorName)+": "+esc(g.what)+
+    ' <button data-revoke="'+i+'">Cabut</button></div>').join(""):"");
+  bindActorButtons();
+  document.querySelectorAll("[data-revoke]").forEach(b=>b.onclick=()=>{grants.splice(+b.dataset.revoke,1);save();render()});
+  $("addAccount").onclick=()=>addActor("account",null);
+  document.querySelectorAll("[data-addagent]").forEach(b=>b.onclick=()=>addActor("agent",b.dataset.addagent));
+ }else if(tab==="Plugin"){
+  feed.innerHTML="<h2>Katalog Plugin</h2><p><small>Plugin/konektor aslinya milik akun Muse masing-masing; katalog ini jalan pintas perintah relay.</small></p>"+
+   '<div class="row"><label>Kirim perintah ke <select id="pluginActor">'+actors.map(a=>'<option value="'+a.id+'">@'+esc(a.name)+" · "+esc(a.role)+"</option>").join("")+
+   '</select></label><button id="pluginOpen">Buka jendela akun (hubungkan konektor/izin)</button></div>'+
+   PLUGINS.map(([name,detail,cmds])=>'<div class="card"><b>'+esc(name)+"</b><div><small>"+esc(detail)+"</small></div>"+
+    cmds.map(c=>'<button data-plugin="'+esc(c)+'">'+esc(c)+"</button> ").join("")+"</div>").join("");
+  $("pluginOpen").onclick=()=>{const a=actors.find(x=>x.id===$("pluginActor").value);
+   invoke("open_actor",{actorId:a.id,accountId:a.accountId,title:a.name,url:a.parkedUrl||null})};
+  document.querySelectorAll("[data-plugin]").forEach(b=>b.onclick=()=>{const a=actors.find(x=>x.id===$("pluginActor").value);
+   tab="Chat";topicId=null;render();sendText("@"+a.name+" "+b.dataset.plugin+".",null)});
+ }else if(tab==="Catatan"){
+  feed.innerHTML='<h2>Catatan Bersama</h2><div class="row"><button id="notePreview">Pratinjau</button><button id="noteEdit">Tulis</button>'+
+   '<span class="grow"></span><small id="noteCount"></small><button id="noteCopy">Salin catatan</button></div>'+
+   '<div id="noteBody" class="card"></div>';
+  const showPreview=()=>{$("noteBody").innerHTML=md(notes);bindFeed();
+   $("noteCount").textContent=notes.split(/\s+/).filter(Boolean).length+" kata · ≈"+tokens(notes)+" token (estimasi)"};
+  showPreview();
+  $("notePreview").onclick=showPreview;
+  $("noteEdit").onclick=()=>{$("noteBody").innerHTML='<textarea id="noteText" rows="18" style="width:100%">'+esc(notes)+"</textarea>";
+   $("noteText").oninput=e=>{notes=e.target.value;save();
+    $("noteCount").textContent=notes.split(/\s+/).filter(Boolean).length+" kata · ≈"+tokens(notes)+" token (estimasi)"}};
+  $("noteCopy").onclick=()=>navigator.clipboard.writeText(notes);
+ }
+ bindFeed();feed.scrollTop=feed.scrollHeight;
 }
-function targets(text){
-  const lower=" "+text.toLowerCase()+" ";
-  if(/@(all|semua)\b/.test(lower)){
-    const withAgents=new Set(actors.filter(a=>a.kind==="agent")
-      .map(a=>a.accountId));
-    return actors.filter(a=>a.kind==="agent"||
-      !withAgents.has(a.accountId));
-  }
-  const hit=actors.filter(a=>lower.includes("@"+a.name.toLowerCase()));
-  return hit.length?hit:targets("@all");
+function actorButtons(a){
+ return '<div class="row"><button data-open="'+a.id+'">Buka jendela</button>'+
+ '<button data-park="'+a.id+'">Parkir di chat ini</button>'+
+ '<button data-fix="'+a.id+'">Perbaiki / Kalibrasi</button>'+
+ '<button data-job="'+a.id+'">Atur job</button>'+
+ (a.kind==="agent"?'<label class="chip">Foto <input type="file" accept="image/*" data-photo="'+a.id+'" hidden></label>':
+  "<small>Foto mengikuti akun Muse (atur di jendela akun)</small>")+"</div>"}
+function bindActorButtons(){
+ const find=id=>actors.find(a=>a.id===id);
+ document.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>{const a=find(b.dataset.open);
+  invoke("open_actor",{actorId:a.id,accountId:a.accountId,title:a.name,url:a.parkedUrl||null})});
+ document.querySelectorAll("[data-park]").forEach(b=>b.onclick=async()=>{const a=find(b.dataset.park);
+  const url=await invoke("actor_url",{actorId:a.id,accountId:a.accountId,title:a.name});
+  try{const u=new URL(url);if(u.hostname!=="muse.ai"||u.pathname==="/"){
+   alert("Belum bisa parkir: halaman ini masih obrolan utama. Buat/buka side chat khusus @"+a.name+", lalu Parkir lagi.");return}
+   a.parkedUrl=url;a.health="login ✓ · parkir ✓ · composer diperiksa saat relay";save();render();
+   alert("@"+a.name+" terparkir di side chat grup ✓")}catch{alert("URL jendela belum terbaca: "+url)}});
+ document.querySelectorAll("[data-fix]").forEach(b=>b.onclick=async()=>{const a=find(b.dataset.fix);
+  await invoke("open_actor",{actorId:a.id,accountId:a.accountId,title:a.name,url:a.parkedUrl||null});
+  a.health=a.parkedUrl?"login ✓ · parkir ✓ · kalibrasi: jendela parkir dibuka":"belum parkir — parkir dulu di side chat";
+  save();render();alert("Perbaiki @"+a.name+": "+a.health)});
+ document.querySelectorAll("[data-job]").forEach(b=>b.onclick=()=>{const a=find(b.dataset.job);
+  const job=prompt("Job @"+a.name+" (agent hanya bekerja sesuai job; di luar job wajib minta bantuan @nama):",jobText(a));
+  if(job){a.job=job;save();render()}});
+ document.querySelectorAll("[data-photo]").forEach(inp=>inp.onchange=()=>{const a=find(inp.dataset.photo);
+  const file=inp.files[0];if(!file)return;const r=new FileReader();
+  r.onload=()=>{a.photo=r.result;save();render()};r.readAsDataURL(file)});
 }
-const emptyConfirmation=t=>{
-  const ok=new Set(["siap","oke","ok","hadir","aman","masuk",
-    "diterima","baik","beres","noted","mantap","iya","ya"]);
-  const words=t.toLowerCase().replace(/@[^\s]+/g," ")
-    .split(/[^a-z]+/).filter(Boolean);
-  return words.length>=1&&words.length<=4&&
-    words.every(w=>ok.has(w));
-};
-async function deliver(actor,from,text,hop){
-  $("status").textContent="Mengantar ke "+actor.name+"…";
-  const persona=actor.kind==="agent"
-    ? 'Kamu adalah agent "'+actor.name+'" ('+actor.role+
-      ") di dalam satu akun Muse yang sama dengan agent lain. "+
-      (actor.persona?"Persona/tugasmu: "+actor.persona+" ":"")+
-      "Jawab HANYA sebagai "+actor.name+".\n" : "";
-  const reply=await invoke("relay_send",{
-    actorId:actor.id,accountId:actor.accountId,title:actor.name,
-    text:persona+"[Muse Group — dari "+from+"] "+text+
-      "\nBalas di grup; sebut @nama bila perlu membangunkan anggota lain."});
-  if(!reply)return;
-  messages.push({from:actor.name,text:reply});save();render();
-  if(hop>=6||emptyConfirmation(reply))return;
-  for(const target of actors.filter(a=>a.id!==actor.id&&
-      reply.toLowerCase().includes("@"+a.name.toLowerCase()))){
-    await new Promise(r=>setTimeout(r,1500));
-    await deliver(target,actor.name,reply,hop+1);
-  }
-}
-$("send").onclick=async()=>{
-  const text=$("composer").value.trim();
-  if(!text||busy)return;
-  $("composer").value="";busy=true;
-  messages.push({from:"Boss",text});save();render();
-  for(const actor of targets(text))
-    await deliver(actor,"Boss",text,0);
-  $("status").textContent="Selesai.";busy=false;
-};
-$("addAccount").onclick=()=>{
-  const name=prompt("Nama Muse:");if(!name)return;
-  const role=prompt("Perannya:","Anggota")||"Anggota";
-  const id=name.toLowerCase().replace(/[^a-z0-9]+/g,"-")+
-    "-"+Date.now().toString(36);
-  actors.push({id,name,role,kind:"account",accountId:id,persona:""});
-  save();render();
-};
-$("addAgent").onclick=()=>{
-  const name=prompt("Nama agent (@mention):");if(!name)return;
-  const role=prompt("Peran agent:","Anggota tim")||"Anggota tim";
-  const persona=prompt("Persona/tugas:","")||"";
-  const account=actors.find(a=>a.kind==="account");
-  actors.push({id:"agent-"+name.toLowerCase()
-    .replace(/[^a-z0-9]+/g,"-")+"-"+Date.now().toString(36),
-    name,role,kind:"agent",accountId:account.id,persona});
-  save();render();
-};
-$("guide").onclick=()=>alert(
-  "Panduan Muse Group (Windows Rust)\n\n"+
-  "1. + Tambah Akun: pemilik login sendiri di jendelanya.\n"+
-  "2. + Agent (1 akun): banyak agent berbagi login akunnya.\n"+
-  "3. @nama/@all di chat grup; router anti-loop meneruskan "+
-  "@mention antar-anggota.\n"+
-  "4. Semua sesi tersimpan di komputer ini.");
+function addActor(kind,accountId){
+ const name=prompt(kind==="agent"?"Nama agent (@mention):":"Nama akun Muse:");if(!name)return;
+ const role=prompt("Peran:","Anggota")||"Anggota";
+ const job=prompt("Job description:","")||role;
+ const id=(kind==="agent"?"agent-":"")+name.toLowerCase().replace(/[^a-z0-9]+/g,"-")+"-"+Date.now().toString(36);
+ actors.push({id,name,role,kind,accountId:kind==="agent"?accountId:id,persona:"",job});save();render()}
+function editParticipants(topic){
+ const names=actors.map(a=>(topic.participantIds?.includes(a.id)?"✓ ":"")+"@"+a.name).join("\n");
+ const input=prompt("Peserta forum (tulis nama dipisah koma, kosong=semua):\n"+names,
+  actors.filter(a=>topic.participantIds?.includes(a.id)).map(a=>a.name).join(", "));
+ if(input===null)return;
+ topic.participantIds=input.split(",").map(s=>s.trim().replace(/^@/,"").toLowerCase())
+  .map(n=>actors.find(a=>a.name.toLowerCase()===n)?.id).filter(Boolean);
+ save();render()}
+$("composer").addEventListener("input",()=>{
+ const token=$("composer").value.split(" ").at(-1);
+ if(!token.startsWith("@")){$("mention").innerHTML="";return}
+ const q=token.slice(1).toLowerCase();
+ const topic=topics.find(t=>t.id===topicId);
+ const pool=topic&&topic.participantIds?.length?actors.filter(a=>topic.participantIds.includes(a.id)):actors;
+ $("mention").innerHTML=pool.filter(a=>a.name.toLowerCase().startsWith(q))
+  .map(a=>'<button class="chip" data-mention="'+esc(a.name)+'">'+avatar(a)+" @"+esc(a.name)+" · "+esc(a.role)+"</button>").join("")+
+  ("all".startsWith(q)?' <button class="chip" data-mention="all">@all — semua</button>':"");
+ document.querySelectorAll("[data-mention]").forEach(b=>b.onclick=()=>{
+  const parts=$("composer").value.split(" ");parts.pop();
+  $("composer").value=[...parts,"@"+b.dataset.mention].join(" ")+" ";
+  $("mention").innerHTML="";$("composer").focus()});
+});
+$("composer").addEventListener("keydown",e=>{if(e.key==="Enter")$("send").click()});
+$("attachBtn").onclick=()=>$("fileInput").click();
+$("fileInput").onchange=()=>{const file=$("fileInput").files[0];if(!file)return;
+ const r=new FileReader();r.onload=()=>{const b64=String(r.result).split(",")[1];
+  pendingAttach={name:file.name,mime:file.type||"application/octet-stream",b64,
+   thumb:file.type.startsWith("image/")?r.result:null};
+  $("attachChip").innerHTML="📎 "+esc(file.name)+" ("+Math.round(file.size/1024)+" KB) "+
+   '<button id="attachRemove">Batal</button>';
+  $("attachRemove").onclick=()=>{pendingAttach=null;$("attachChip").innerHTML=""}};
+ r.readAsDataURL(file)};
+$("send").onclick=async()=>{const text=$("composer").value.trim();if(!text&&!pendingAttach)return;
+ $("composer").value="";$("mention").innerHTML="";const att=pendingAttach;
+ pendingAttach=null;$("attachChip").innerHTML="";await sendText(text,att)};
+$("guide").onclick=()=>alert("Panduan Muse Group\n\n1. Kru: tambah akun, pemilik login sendiri.\n2. Tiap agent parkir di side chat khusus grup (tombol Parkir), bukan obrolan utama.\n3. Chat/Diskusi: @nama/@all, ketik @ untuk pilihan agent.\n4. Agent bekerja sesuai job; di luar job minta bantuan @nama.\n5. Kartu izin muncul sebelum agent membagikan info pemilik.\n6. Plugin: tombol perintah siap pakai per agent.");
+if(window.Notification&&Notification.permission==="default")Notification.requestPermission();
 render();
-</script>
-</body>
-</html>
+</script></body></html>
