@@ -829,6 +829,10 @@ final class GroupStore: ObservableObject {
     /// foto aktornya. Agent tetap foto manual.
     private func syncAccountAvatar(
         _ actor: Actor) async {
+        // Foto profil otomatis dimatikan atas permintaan
+        // pemilik: webview tidak lagi menampilkan foto
+        // profil Muse secara otomatis.
+        return
         guard let view = webViews[actor.id] else {
             return
         }
