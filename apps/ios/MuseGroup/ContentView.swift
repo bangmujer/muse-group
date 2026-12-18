@@ -379,6 +379,11 @@ struct ContentView: View {
             .tabItem {
                 Label("Kru", systemImage: "person.3")
             }
+                PluginCatalogView(store: store)
+                    .tabItem { Label("Plugin",
+                                     systemImage:
+                                        "puzzlepiece.extension") }
+
                 NotesView(store: store)
                     .tabItem { Label("Catatan",
                                      systemImage: "note.text") }
@@ -1569,6 +1574,215 @@ struct TasksView: View {
         return grouped.keys.sorted().map {
             (name: $0, tasks: grouped[$0] ?? [])
         }
+    }
+}
+
+
+/// Katalog plugin per akun/agent: jalan pintas perintah
+/// relay ke agent terpilih. Plugin/konektor aslinya
+/// milik akun Muse; katalog ini tidak menginstal apa
+/// pun ke app Muse, hanya mengirim perintah siap pakai.
+struct PluginCatalogView: View {
+    @ObservedObject var store: GroupStore
+    @State private var actorName = ""
+    @State private var selectedActor: Actor?
+
+    struct Plugin: Identifiable {
+        let id = UUID()
+        let name: String
+        let icon: String
+        let detail: String
+        let commands: [(String, String)]
+    }
+
+    private let plugins: [Plugin] = [
+        Plugin(name: "GitHub", icon: "chevron.left.forwardslash.chevron.right",
+               detail: "Repo, commit, Actions, push perbaikan",
+               commands: [
+                ("Cek repo & Actions terakhir",
+                 "cek repo GitHub kita dan status " +
+                 "GitHub Actions terakhir, laporkan " +
+                 "ringkasnya"),
+                ("Push perbaikan",
+                 "perbaiki error build terakhir lalu " +
+                 "push ulang, pantau sampai hijau"),
+                ("Review kode",
+                 "review kode terakhir, cari bug dan " +
+                 "laporkan temuanmu sesuai job kamu"),
+               ]),
+        Plugin(name: "Gmail", icon: "envelope",
+               detail: "Baca, cari, dan balas email",
+               commands: [
+                ("Email penting hari ini",
+                 "cek email penting hari ini dan " +
+                 "rangkum yang perlu ditindaklanjuti"),
+                ("Cari email",
+                 "cari email tentang topik yang kusebut " +
+                 "di pesan berikutnya"),
+               ]),
+        Plugin(name: "Kalender", icon: "calendar",
+               detail: "Jadwal, pengingat, buat acara",
+               commands: [
+                ("Jadwal hari ini",
+                 "cek jadwal hari ini dan ingatkan " +
+                 "yang terdekat"),
+                ("Buat pengingat",
+                 "buatkan pengingat sesuai pesan " +
+                 "berikutku"),
+               ]),
+        Plugin(name: "Drive & Docs", icon: "folder",
+               detail: "File, dokumen, catatan bersama",
+               commands: [
+                ("Cari file",
+                 "cari file/dokumen tentang topik yang " +
+                 "kusebut berikutnya, kirim ringkasnya"),
+                ("Buat dokumen",
+                 "buatkan dokumen sesuai arahan " +
+                 "berikutku"),
+               ]),
+        Plugin(name: "Browser", icon: "globe",
+               detail: "Buka web, riset, cek situs live",
+               commands: [
+                ("Riset web",
+                 "riset di web tentang topik berikutnya, " +
+                 "sertakan sumbernya"),
+                ("Cek situs",
+                 "buka dan cek situs yang kusebut " +
+                 "berikutnya, laporkan hasilnya"),
+               ]),
+        Plugin(name: "Komputer & File", icon: "laptopcomputer",
+               detail: "Terminal, file, bangun aplikasi",
+               commands: [
+                ("Bangun fitur",
+                 "bangun fitur sesuai arahan berikutku, " +
+                 "sesuai job kamu"),
+                ("Cek file proyek",
+                 "cek file proyek kita dan laporkan " +
+                 "kondisinya"),
+               ]),
+        Plugin(name: "Skill", icon: "wand.and.stars",
+               detail: "Skill & cara kerja khusus agent",
+               commands: [
+                ("Skill apa saja",
+                 "skill apa saja yang kamu punya untuk " +
+                 "job kamu? Sebutkan dan kegunaannya"),
+               ]),
+        Plugin(name: "VPS / SSH", icon: "server.rack",
+               detail: "Server, deploy, pantau layanan",
+               commands: [
+                ("Cek server",
+                 "cek kondisi server/VPS kita dan " +
+                 "laporkan yang perlu perhatian"),
+                ("Deploy",
+                 "deploy versi terbaru sesuai arahan " +
+                 "berikutku"),
+               ]),
+        Plugin(name: "Media", icon: "photo.on.rectangle",
+               detail: "Gambar, video, audio, podcast",
+               commands: [
+                ("Buat gambar",
+                 "buatkan gambar sesuai deskripsi " +
+                 "berikutku"),
+                ("Buat podcast",
+                 "buatkan podcast/briefing audio " +
+                 "tentang topik berikutnya"),
+               ]),
+        Plugin(name: "Memory", icon: "brain",
+               detail: "Ingatan & konteks pemilik akun",
+               commands: [
+                ("Ingat ini",
+                 "ingat hal yang kusebut di pesan " +
+                 "berikutnya untuk grup ini"),
+                ("Apa yang kamu ingat",
+                 "apa yang kamu ingat tentang proyek " +
+                 "grup ini? Minta izin dulu sebelum " +
+                 "membagikan info pribadi pemilikmu"),
+               ]),
+    ]
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Picker("Kirim perintah ke",
+                           selection: $actorName) {
+                        ForEach(store.actors) { actor in
+                            Text("@\(actor.name) · " +
+                                 "\(actor.role)")
+                                .tag(actor.name)
+                        }
+                    }
+                    if let actor = currentActor {
+                        Button {
+                            selectedActor = actor
+                        } label: {
+                            Label(
+                                "Buka jendela @\(actor.name) " +
+                                "(hubungkan konektor/izin)",
+                                systemImage:
+                                    "person.crop.circle")
+                        }
+                    }
+                    Text("Plugin/konektor aslinya milik " +
+                         "akun Muse masing-masing. " +
+                         "Katalog ini jalan pintas: tap " +
+                         "perintah, agent terpilih " +
+                         "mengerjakannya lewat relay. " +
+                         "Untuk menghubungkan konektor, " +
+                         "buka jendela akunnya.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("Agent tujuan")
+                }
+                ForEach(plugins) { plugin in
+                    Section {
+                        ForEach(plugin.commands,
+                                id: \.0) { command in
+                            Button {
+                                send(command.1)
+                            } label: {
+                                HStack {
+                                    Image(systemName:
+                                        "paperplane")
+                                    Text(command.0)
+                                }
+                            }
+                            .disabled(store.busy ||
+                                      actorName.isEmpty)
+                        }
+                    } header: {
+                        Label(plugin.name,
+                              systemImage: plugin.icon)
+                    } footer: {
+                        Text(plugin.detail)
+                    }
+                }
+            }
+            .navigationTitle("Katalog Plugin")
+            .onAppear {
+                if actorName.isEmpty {
+                    actorName = store.actors.first {
+                        $0.kind == "agent"
+                    }?.name ?? store.actors.first?.name
+                        ?? ""
+                }
+            }
+            .sheet(item: $selectedActor) { actor in
+                ActorSheetView(store: store,
+                               actor: actor) {
+                    selectedActor = nil
+                }
+            }
+        }
+    }
+
+    private var currentActor: Actor? {
+        store.actors.first { $0.name == actorName }
+    }
+
+    private func send(_ command: String) {
+        store.send("@\(actorName) \(command).")
     }
 }
 
