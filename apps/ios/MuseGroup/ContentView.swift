@@ -50,6 +50,13 @@ struct ContentView: View {
                                             .foregroundStyle(
                                                 .secondary)
                                         markdown(message.text)
+                                        Text(mgStamp(message.at))
+                                            .font(.caption2)
+                                            .foregroundStyle(
+                                                message.from == "Boss"
+                                                ? Color.white
+                                                    .opacity(0.85)
+                                                : Color.secondary)
                                     }
                                     .padding(12)
                                     .background(
@@ -378,7 +385,8 @@ struct TypingBubble: View {
     }
 }
 
-/// Tab Diskusi: topik terpisah dari chat utama.
+/// Tab Diskusi: topik terpisah dari chat utama, tiap
+/// topik bisa diklik dan punya chat sendiri.
 struct DiscussionView: View {
     @ObservedObject var store: GroupStore
     @State private var newTitle = ""
@@ -394,16 +402,47 @@ struct DiscussionView: View {
                             "chat utama: satu topik, " +
                             "satu keputusan."))
                 } else {
-                    List(store.topics) { topic in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(topic.title).bold()
-                            Text(topic.at.formatted(
-                                date: .abbreviated,
-                                time: .shortened))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    List {
+                        ForEach(sortedTopics) { topic in
+                            NavigationLink {
+                                TopicChatView(store: store,
+                                              topicId: topic.id,
+                                              title: topic.title)
+                            } label: {
+                                VStack(alignment: .leading,
+                                       spacing: 4) {
+                                    Text(topic.title).bold()
+                                    if let last =
+                                        topic.messages.last {
+                                        Text("\(last.from): " +
+                                             "\(last.text)")
+                                            .font(.caption)
+                                            .foregroundStyle(
+                                                .secondary)
+                                            .lineLimit(2)
+                                    } else {
+                                        Text("Belum ada pesan — " +
+                                             "ketuk untuk mulai")
+                                            .font(.caption)
+                                            .foregroundStyle(
+                                                .secondary)
+                                    }
+                                    Text("\(topic.messages.count) " +
+                                         "pesan · " +
+                                         mgStamp(lastDate(topic)))
+                                        .font(.caption2)
+                                        .foregroundStyle(
+                                            .secondary)
+                                }
+                                .padding(.vertical, 4)
+                            }
+                            .swipeActions {
+                                Button("Hapus",
+                                       role: .destructive) {
+                                    store.deleteTopic(topic)
+                                }
+                            }
                         }
-                        .padding(.vertical, 4)
                     }
                 }
                 HStack {
@@ -419,6 +458,162 @@ struct DiscussionView: View {
             }
             .navigationTitle("Discussion")
         }
+    }
+
+    private var sortedTopics: [Topic] {
+        store.topics.sorted {
+            lastDate($0) > lastDate($1)
+        }
+    }
+    private func lastDate(_ topic: Topic) -> Date {
+        topic.messages.last?.at ?? topic.at
+    }
+}
+
+/// Chat khusus satu topik diskusi. Relay @nama/@all sama
+/// seperti chat utama, balasan masuk ke topik ini saja.
+struct TopicChatView: View {
+    @ObservedObject var store: GroupStore
+    let topicId: UUID
+    let title: String
+    @State private var composer = ""
+    var body: some View {
+        VStack(spacing: 0) {
+            if !store.status.isEmpty {
+                Text(store.status)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(6)
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading,
+                           spacing: 10) {
+                    if messages.isEmpty {
+                        Text("Topik \(title) — mulai " +
+                             "diskusi di sini. Sebut " +
+                             "@nama atau @all untuk " +
+                             "membangunkan agent.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .padding(12)
+                    }
+                    ForEach(messages) { message in
+                        MessageBubbleView(
+                            message: message,
+                            online: store.online
+                                .contains(message.from))
+                    }
+                    if !store.typing.isEmpty {
+                        TypingBubble(names: store.typing)
+                    }
+                }
+                .padding(12)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            HStack(spacing: 10) {
+                TextField("Pesan diskusi… @agent, @all",
+                          text: $composer)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(.ultraThinMaterial,
+                                in: Capsule())
+                if store.busy {
+                    Button {
+                        store.cancelSend()
+                    } label: {
+                        Image(systemName:
+                            "stop.circle.fill")
+                            .font(.title2)
+                    }
+                }
+                Button {
+                    let text = composer
+                    composer = ""
+                    store.send(text, topicId: topicId)
+                } label: {
+                    Image(systemName:
+                        "arrow.up.circle.fill")
+                        .font(.system(size: 34))
+                }
+                .disabled(store.busy || composer.isEmpty)
+            }
+            .padding(12)
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var messages: [GroupMessage] {
+        store.topicMessages(topicId)
+    }
+}
+
+/// Format hari, tanggal, tahun, dan jam Bahasa Indonesia,
+/// mis. "Jumat, 18 Des 2026 · 09.11".
+func mgStamp(_ date: Date) -> String {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "id_ID")
+    f.dateFormat = "EEEE, d MMM yyyy · HH.mm"
+    return f.string(from: date)
+}
+
+/// Balon pesan bersama (chat diskusi) dengan cap waktu.
+struct MessageBubbleView: View {
+    let message: GroupMessage
+    let online: Bool
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            if message.from != "Boss" {
+                ZStack(alignment: .bottomTrailing) {
+                    Circle()
+                        .fill(LinearGradient(
+                            colors: [.indigo, .cyan],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing))
+                        .frame(width: 38, height: 38)
+                        .overlay(
+                            Text(String(message.from
+                                .prefix(1)).uppercased())
+                                .font(.headline.bold())
+                                .foregroundStyle(.white))
+                    Circle()
+                        .fill(online ? Color.green
+                                     : Color.gray)
+                        .frame(width: 11, height: 11)
+                        .overlay(Circle().stroke(
+                            .background, lineWidth: 2))
+                }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(message.from)
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                Text(message.text)
+                    .textSelection(.enabled)
+                Text(mgStamp(message.at))
+                    .font(.caption2)
+                    .foregroundStyle(
+                        message.from == "Boss"
+                        ? Color.white.opacity(0.85)
+                        : Color.secondary)
+            }
+            .padding(12)
+            .background(
+                message.from == "Boss"
+                ? AnyShapeStyle(
+                    Color.accentColor.opacity(0.85))
+                : AnyShapeStyle(.ultraThinMaterial),
+                in: RoundedRectangle(cornerRadius: 20))
+            .foregroundStyle(
+                message.from == "Boss"
+                ? Color.white : Color.primary)
+            if message.from == "Boss" {
+                Spacer(minLength: 40)
+            }
+        }
+        .frame(maxWidth: .infinity,
+               alignment: message.from == "Boss"
+                   ? .trailing : .leading)
     }
 }
 

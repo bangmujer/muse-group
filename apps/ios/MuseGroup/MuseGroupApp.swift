@@ -27,6 +27,33 @@ struct Topic: Identifiable, Codable {
     var title: String
     var body: String = ""
     var at = Date()
+    /// Chat khusus topik ini, terpisah dari chat utama.
+    var messages: [GroupMessage] = []
+
+    init(id: UUID = UUID(), title: String,
+         body: String = "", at: Date = Date(),
+         messages: [GroupMessage] = []) {
+        self.id = id; self.title = title
+        self.body = body; self.at = at
+        self.messages = messages
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, body, at, messages
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(
+            keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id)
+            ?? UUID()
+        title = try c.decode(String.self, forKey: .title)
+        body = try c.decodeIfPresent(String.self,
+            forKey: .body) ?? ""
+        at = try c.decodeIfPresent(Date.self, forKey: .at)
+            ?? Date()
+        messages = try c.decodeIfPresent(
+            [GroupMessage].self, forKey: .messages) ?? []
+    }
 }
 
 struct TaskItem: Identifiable, Codable {
@@ -233,11 +260,14 @@ final class GroupStore: ObservableObject {
         return hit.isEmpty ? targets(for: "@all") : hit
     }
 
-    func send(_ text: String) {
+    /// Kirim ke chat utama (topicId nil) atau ke chat
+    /// khusus satu topik diskusi. Balasan relay masuk ke
+    /// tempat yang sama.
+    func send(_ text: String, topicId: UUID? = nil) {
         guard !busy, !text.isEmpty else { return }
         busy = true
-        messages.append(GroupMessage(from: "Boss", text: text))
-        save()
+        append(GroupMessage(from: "Boss", text: text),
+               topicId: topicId)
         sendTask = Task {
             // Paralel antar akun, antre di dalam satu akun
             // (agent 1 akun berbagi sesi, jangan tabrakan).
@@ -249,7 +279,8 @@ final class GroupStore: ObservableObject {
                         for actor in lane {
                             await self.deliver(
                                 actor, from: "Boss",
-                                text: text, hop: 0)
+                                text: text, hop: 0,
+                                topicId: topicId)
                         }
                     }
                 }
@@ -261,8 +292,32 @@ final class GroupStore: ObservableObject {
 
     func cancelSend() { sendTask?.cancel() }
 
+    func append(_ message: GroupMessage,
+                topicId: UUID?) {
+        if let topicId,
+           let i = topics.firstIndex(
+               where: { $0.id == topicId }) {
+            topics[i].messages.append(message)
+            topics[i].messages =
+                Array(topics[i].messages.suffix(500))
+        } else {
+            messages.append(message)
+        }
+        save()
+    }
+
+    func topicMessages(_ topicId: UUID) -> [GroupMessage] {
+        topics.first { $0.id == topicId }?.messages ?? []
+    }
+
+    func deleteTopic(_ topic: Topic) {
+        topics.removeAll { $0.id == topic.id }
+        save()
+    }
+
     private func deliver(_ actor: Actor, from: String,
-                         text: String, hop: Int) async {
+                         text: String, hop: Int,
+                         topicId: UUID? = nil) async {
         status = "Mengantar ke \(actor.name)…"
         if !typing.contains(actor.name) {
             typing.append(actor.name)
@@ -275,27 +330,31 @@ final class GroupStore: ObservableObject {
                 "Persona/tugasmu: \(actor.persona) ") +
               "Jawab HANYA sebagai \(actor.name).\n"
             : ""
+        let topicTitle = topicId.flatMap { id in
+            topics.first { $0.id == id }?.title }
         let relay = persona +
+            (topicTitle.map {
+                "[Diskusi: \($0)]\n" } ?? "") +
             "[Muse Group — dari \(from)] \(text)\n" +
             "Balas di grup; sebut @nama bila perlu membangunkan " +
             "anggota lain."
         guard let reply = await relaySend(actor, relay),
               !reply.isEmpty else {
             if !Task.isCancelled {
-                messages.append(GroupMessage(
+                append(GroupMessage(
                     from: actor.name,
                     text: "⚠️ Tidak ada balasan (" +
                         (lastError[actor.name] ??
                          "balasan tidak terpanen") +
                         "). Buka tab Kru → @\(actor.name), " +
                         "pastikan login dan chat grup terbuka, " +
-                        "lalu kirim lagi."))
-                save()
+                        "lalu kirim lagi."),
+                    topicId: topicId)
             }
             return
         }
-        messages.append(GroupMessage(from: actor.name, text: reply))
-        save()
+        append(GroupMessage(from: actor.name, text: reply),
+               topicId: topicId)
         // Router anti-loop: teruskan @mention, maks 6 lompatan,
         // konfirmasi kosong tidak membangunkan siapa pun.
         guard hop < 6, !isEmptyConfirmation(reply) else { return }
@@ -306,7 +365,8 @@ final class GroupStore: ObservableObject {
         for target in mentioned {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             await deliver(target, from: actor.name,
-                          text: reply, hop: hop + 1)
+                          text: reply, hop: hop + 1,
+                          topicId: topicId)
         }
     }
 
