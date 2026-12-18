@@ -1178,6 +1178,47 @@ struct PermissionCardView: View {
     }
 }
 
+/// Chip centang peserta forum diskusi per topik.
+struct ParticipantChips: View {
+    @ObservedObject var store: GroupStore
+    @Binding var selected: Set<String>
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(store.actors) { actor in
+                    Button {
+                        if selected.contains(actor.id) {
+                            selected.remove(actor.id)
+                        } else {
+                            selected.insert(actor.id)
+                        }
+                    } label: {
+                        Label(
+                            "@\(actor.name)",
+                            systemImage: selected
+                                .contains(actor.id)
+                                ? "checkmark.circle.fill"
+                                : "circle")
+                            .font(.caption)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                selected.contains(actor.id)
+                                    ? AnyShapeStyle(
+                                        Color.accentColor
+                                            .opacity(0.2))
+                                    : AnyShapeStyle(
+                                        .ultraThinMaterial),
+                                in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 12)
+        }
+    }
+}
+
 /// Bilah pilih-banyak: pilih semua, batal, hapus terpilih.
 struct SelectionBar: View {
     let count: Int
@@ -1213,6 +1254,7 @@ struct DiscussionView: View {
     @State private var newTitle = ""
     @State private var selecting = false
     @State private var selected: Set<UUID> = []
+    @State private var newParticipants: Set<String> = []
     var body: some View {
         NavigationStack {
             VStack {
@@ -1253,6 +1295,10 @@ struct DiscussionView: View {
                                     }
                                     Text("\(topic.messages.count) " +
                                          "pesan · " +
+                                         (topic.participantIds.isEmpty
+                                            ? "semua peserta"
+                                            : "\(topic.participantIds.count) peserta") +
+                                         " · " +
                                          mgStamp(lastDate(topic)))
                                         .font(.caption2)
                                         .foregroundStyle(
@@ -1290,16 +1336,34 @@ struct DiscussionView: View {
                             selected = []
                         })
                 } else {
-                HStack {
-                    TextField("Topik baru…", text: $newTitle)
-                        .textFieldStyle(.roundedBorder)
-                    Button("+ Topik baru") {
-                        store.addTopic(newTitle)
-                        newTitle = ""
+                VStack(spacing: 8) {
+                    Text(newParticipants.isEmpty
+                        ? "Peserta forum: semua agent " +
+                          "(centang untuk memilih)"
+                        : "Peserta forum: " +
+                          "\(newParticipants.count) terpilih")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    ParticipantChips(
+                        store: store,
+                        selected: $newParticipants)
+                    HStack {
+                        TextField("Topik baru…",
+                                  text: $newTitle)
+                            .textFieldStyle(.roundedBorder)
+                        Button("+ Topik baru") {
+                            store.addTopic(
+                                newTitle,
+                                participantIds: Array(
+                                    newParticipants))
+                            newTitle = ""
+                            newParticipants = []
+                        }
+                        .disabled(newTitle.isEmpty)
                     }
-                    .disabled(newTitle.isEmpty)
+                    .padding(.horizontal, 12)
                 }
-                .padding(12)
+                .padding(.vertical, 12)
                 }
             }
             .navigationTitle("Diskusi")
@@ -1334,8 +1398,26 @@ struct TopicChatView: View {
     @State private var composer = ""
     @State private var selecting = false
     @State private var selected: Set<UUID> = []
+    @State private var editingParticipants = false
+    @State private var participantSelection:
+        Set<String> = []
     var body: some View {
         VStack(spacing: 0) {
+            HStack {
+                Text(participantNames)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                Button("Peserta") {
+                    participantSelection = Set(
+                        topic?.participantIds ?? [])
+                    editingParticipants = true
+                }
+                .font(.caption)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
             if !store.status.isEmpty {
                 Text(store.status)
                     .font(.caption)
@@ -1492,10 +1574,54 @@ struct TopicChatView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $editingParticipants) {
+            NavigationStack {
+                VStack(spacing: 16) {
+                    Text("Pilih agent/akun yang masuk " +
+                         "forum topik ini. Kosong = " +
+                         "semua. @all hanya membangunkan " +
+                         "peserta terpilih.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal)
+                    ParticipantChips(
+                        store: store,
+                        selected: $participantSelection)
+                    Spacer()
+                }
+                .padding(.top)
+                .navigationTitle("Peserta Diskusi")
+                .toolbar {
+                    Button("Batal") {
+                        editingParticipants = false
+                    }
+                    Button("Simpan") {
+                        store.setParticipants(
+                            topicId,
+                            ids: Array(
+                                participantSelection))
+                        editingParticipants = false
+                    }
+                }
+            }
+            .presentationDetents([.medium])
+        }
     }
 
     private var messages: [GroupMessage] {
         store.topicMessages(topicId)
+    }
+    private var topic: Topic? {
+        store.topics.first { $0.id == topicId }
+    }
+    private var participantNames: String {
+        let ids = topic?.participantIds ?? []
+        if ids.isEmpty { return "Peserta: semua agent" }
+        let names = store.actors
+            .filter { ids.contains($0.id) }
+            .map { "@\($0.name)" }
+            .joined(separator: " · ")
+        return "Peserta: \(names)"
     }
     private func toggle(_ id: UUID) {
         if selected.contains(id) {

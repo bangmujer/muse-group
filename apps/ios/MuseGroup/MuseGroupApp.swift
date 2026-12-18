@@ -44,17 +44,23 @@ struct Topic: Identifiable, Codable {
     var at = Date()
     /// Chat khusus topik ini, terpisah dari chat utama.
     var messages: [GroupMessage] = []
+    /// Peserta forum topik ini (id aktor). Kosong =
+    /// semua agent/akun ikut. @all di topik hanya
+    /// membangunkan peserta terpilih.
+    var participantIds: [String] = []
 
     init(id: UUID = UUID(), title: String,
          body: String = "", at: Date = Date(),
-         messages: [GroupMessage] = []) {
+         messages: [GroupMessage] = [],
+         participantIds: [String] = []) {
         self.id = id; self.title = title
         self.body = body; self.at = at
         self.messages = messages
+        self.participantIds = participantIds
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, body, at, messages
+        case id, title, body, at, messages, participantIds
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(
@@ -68,6 +74,8 @@ struct Topic: Identifiable, Codable {
             ?? Date()
         messages = try c.decodeIfPresent(
             [GroupMessage].self, forKey: .messages) ?? []
+        participantIds = try c.decodeIfPresent(
+            [String].self, forKey: .participantIds) ?? []
     }
 }
 
@@ -624,19 +632,37 @@ final class GroupStore: ObservableObject {
             + "-" + String(Int(Date().timeIntervalSince1970) % 100000)
     }
 
-    func targets(for text: String) -> [Actor] {
+    func targets(for text: String,
+                 topicId: UUID? = nil) -> [Actor] {
+        let participants = topicId.flatMap { id in
+            topics.first { $0.id == id }?.participantIds
+        } ?? []
+        let pool = participants.isEmpty ? actors
+            : actors.filter {
+                participants.contains($0.id)
+            }
         let lower = " " + text.lowercased() + " "
         if lower.contains("@all") || lower.contains("@semua") {
-            let withAgents = Set(actors.filter { $0.kind == "agent" }
+            let withAgents = Set(pool.filter { $0.kind == "agent" }
                 .map { $0.accountId })
-            return actors.filter {
+            return pool.filter {
                 $0.kind == "agent" || !withAgents.contains($0.accountId)
             }
         }
-        let hit = actors.filter {
+        let hit = pool.filter {
             lower.contains("@" + $0.name.lowercased())
         }
-        return hit.isEmpty ? targets(for: "@all") : hit
+        return hit.isEmpty
+            ? targets(for: "@all", topicId: topicId) : hit
+    }
+
+    func setParticipants(_ topicId: UUID,
+                         ids: [String]) {
+        if let i = topics.firstIndex(
+            where: { $0.id == topicId }) {
+            topics[i].participantIds = ids
+            save()
+        }
     }
 
     /// Kirim ke chat utama (topicId nil) atau ke chat
@@ -660,7 +686,7 @@ final class GroupStore: ObservableObject {
         sendTask = Task {
             // Paralel antar akun, antre di dalam satu akun
             // (agent 1 akun berbagi sesi, jangan tabrakan).
-            let lanes = Dictionary(grouping: targets(for: text),
+            let lanes = Dictionary(grouping: targets(for: text, topicId: topicId),
                                    by: { $0.accountId })
             await withTaskGroup(of: Void.self) { group in
                 for lane in lanes.values {
@@ -1414,8 +1440,12 @@ window.__mgInputValue = () =>
 
 """
 
-    func addTopic(_ title: String) {
-        topics.insert(Topic(title: title), at: 0); save()
+    func addTopic(_ title: String,
+                  participantIds: [String] = []) {
+        topics.insert(Topic(
+            title: title,
+            participantIds: participantIds), at: 0)
+        save()
     }
     func addTask(_ title: String, assignee: String) {
         tasks.insert(TaskItem(title: title,
