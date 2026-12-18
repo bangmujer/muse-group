@@ -386,22 +386,12 @@ struct ContentView: View {
     /// Avatar lingkaran gradasi indigo-cyan + inisial,
     /// titik status hijau di pojok.
     private func avatar(_ name: String) -> some View {
-        ZStack(alignment: .bottomTrailing) {
-            Circle()
-                .fill(LinearGradient(
-                    colors: [.indigo, .cyan],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing))
-                .frame(width: 38, height: 38)
-                .overlay(
-                    Text(String(name.prefix(1)).uppercased())
-                        .font(.headline.bold())
-                        .foregroundStyle(.white))
-            Circle().fill(store.online.contains(name) ? Color.green : Color.gray)
-                .frame(width: 11, height: 11)
-                .overlay(Circle().stroke(.background,
-                                         lineWidth: 2))
-        }
+        ActorAvatarView(
+            name: name,
+            online: store.online.contains(name),
+            thumb: store.actors.first {
+                $0.name == name
+            }?.avatarThumb)
     }
 
     @ViewBuilder
@@ -678,6 +668,9 @@ struct AccountDetailView: View {
     let accountId: String
     @State private var selectedActor: Actor?
     @State private var showingAddAgent = false
+    @State private var editingJob: Actor?
+    @State private var photoActor: Actor?
+    @State private var photoItem: PhotosPickerItem?
     var body: some View {
         List {
             if let account = account {
@@ -689,7 +682,8 @@ struct AccountDetailView: View {
                             ActorAvatarView(
                                 name: account.name,
                                 online: store.online
-                                    .contains(account.name))
+                                    .contains(account.name),
+                                thumb: account.avatarThumb)
                             VStack(alignment: .leading,
                                    spacing: 2) {
                                 Text("@\(account.name)")
@@ -700,8 +694,26 @@ struct AccountDetailView: View {
                                     .font(.caption)
                                     .foregroundStyle(
                                         .secondary)
+                                Text("Job: " +
+                                     store.jobText(account))
+                                    .font(.caption2)
+                                    .foregroundStyle(
+                                        .secondary)
+                                    .lineLimit(2)
                             }
                         }
+                    }
+                    HStack(spacing: 16) {
+                        Button {
+                            editingJob = account
+                        } label: {
+                            Label("Atur job",
+                                  systemImage: "briefcase")
+                        }
+                        Text("Foto mengikuti akun Muse " +
+                             "otomatis")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                     }
                 } header: {
                     Text("Akun")
@@ -723,7 +735,8 @@ struct AccountDetailView: View {
                                     name: agent.name,
                                     online: store.online
                                         .contains(
-                                            agent.name))
+                                            agent.name),
+                                    thumb: agent.avatarThumb)
                                 VStack(alignment: .leading,
                                        spacing: 2) {
                                     Text("@\(agent.name)")
@@ -736,7 +749,30 @@ struct AccountDetailView: View {
                                         .font(.caption)
                                         .foregroundStyle(
                                             .secondary)
+                                    Text("Job: " +
+                                         store.jobText(agent))
+                                        .font(.caption2)
+                                        .foregroundStyle(
+                                            .secondary)
+                                        .lineLimit(2)
                                 }
+                                Spacer()
+                                Button {
+                                    photoActor = agent
+                                } label: {
+                                    Image(systemName:
+                                        "camera.circle")
+                                        .font(.title3)
+                                }
+                                .buttonStyle(.plain)
+                                Button {
+                                    editingJob = agent
+                                } label: {
+                                    Image(systemName:
+                                        "briefcase.circle")
+                                        .font(.title3)
+                                }
+                                .buttonStyle(.plain)
                             }
                         }
                         .swipeActions {
@@ -775,6 +811,29 @@ struct AccountDetailView: View {
                 showingAddAgent = false
             }
         }
+        .sheet(item: $editingJob) { actor in
+            JobEditView(store: store, actor: actor) {
+                editingJob = nil
+            }
+        }
+        .photosPicker(
+            isPresented: Binding(
+                get: { photoActor != nil },
+                set: { if !$0 { photoActor = nil } }),
+            selection: $photoItem,
+            matching: .images)
+        .onChange(of: photoItem) { _, item in
+            guard let item, let actor = photoActor
+            else { return }
+            Task {
+                if let data = try? await item
+                    .loadTransferable(type: Data.self) {
+                    store.setAvatar(actor, data: data)
+                }
+                photoItem = nil
+                photoActor = nil
+            }
+        }
     }
 
     private var account: Actor? {
@@ -788,23 +847,71 @@ struct AccountDetailView: View {
     }
 }
 
-/// Avatar gradasi + titik online, dipakai lintas tampilan.
+/// Atur job description satu agent/akun.
+struct JobEditView: View {
+    @ObservedObject var store: GroupStore
+    let actor: Actor
+    let onClose: () -> Void
+    @State private var job = ""
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextEditor(text: $job)
+                        .frame(minHeight: 140)
+                } header: {
+                    Text("Job @\(actor.name)")
+                } footer: {
+                    Text("Agent hanya mengerjakan sesuai " +
+                         "job ini. Di luar job atau belum " +
+                         "bisa, dia wajib minta bantuan " +
+                         "agent lain lewat @nama, bukan " +
+                         "asal mengerjakan.")
+                }
+            }
+            .navigationTitle("Atur Job")
+            .onAppear { job = store.jobText(actor) }
+            .toolbar {
+                Button("Batal") { onClose() }
+                Button("Simpan") {
+                    store.setJob(actor, job: job)
+                    onClose()
+                }
+                .disabled(job.isEmpty)
+            }
+        }
+    }
+}
+
+/// Avatar foto manual / akun, atau gradasi + inisial,
+/// plus titik online. Dipakai lintas tampilan.
 struct ActorAvatarView: View {
     let name: String
     let online: Bool
+    var thumb: String? = nil
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
-            Circle()
-                .fill(LinearGradient(
-                    colors: [.indigo, .cyan],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing))
-                .frame(width: 38, height: 38)
-                .overlay(
-                    Text(String(name.prefix(1))
-                        .uppercased())
-                        .font(.headline.bold())
-                        .foregroundStyle(.white))
+            if let thumb,
+               let data = Data(base64Encoded: thumb),
+               let image = UIImage(data: data) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 38, height: 38)
+                    .clipShape(Circle())
+            } else {
+                Circle()
+                    .fill(LinearGradient(
+                        colors: [.indigo, .cyan],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing))
+                    .frame(width: 38, height: 38)
+                    .overlay(
+                        Text(String(name.prefix(1))
+                            .uppercased())
+                            .font(.headline.bold())
+                            .foregroundStyle(.white))
+            }
             Circle()
                 .fill(online ? Color.green : Color.gray)
                 .frame(width: 11, height: 11)
@@ -1050,7 +1157,10 @@ struct TopicChatView: View {
                             MessageBubbleView(
                                 message: message,
                                 online: store.online
-                                    .contains(message.from))
+                                    .contains(message.from),
+                                thumb: store.actors.first {
+                                    $0.name == message.from
+                                }?.avatarThumb)
                         }
                         .contentShape(Rectangle())
                         .onTapGesture {
@@ -1159,28 +1269,13 @@ func mgStamp(_ date: Date) -> String {
 struct MessageBubbleView: View {
     let message: GroupMessage
     let online: Bool
+    var thumb: String? = nil
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             if message.from != "Boss" {
-                ZStack(alignment: .bottomTrailing) {
-                    Circle()
-                        .fill(LinearGradient(
-                            colors: [.indigo, .cyan],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing))
-                        .frame(width: 38, height: 38)
-                        .overlay(
-                            Text(String(message.from
-                                .prefix(1)).uppercased())
-                                .font(.headline.bold())
-                                .foregroundStyle(.white))
-                    Circle()
-                        .fill(online ? Color.green
-                                     : Color.gray)
-                        .frame(width: 11, height: 11)
-                        .overlay(Circle().stroke(
-                            .background, lineWidth: 2))
-                }
+                ActorAvatarView(
+                    name: message.from,
+                    online: online, thumb: thumb)
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(message.from)
@@ -1239,43 +1334,86 @@ struct TasksView: View {
         NavigationStack {
             VStack {
                 List {
-                    ForEach(store.tasks) { task in
-                        HStack {
-                            Button {
-                                store.toggleTask(task)
-                            } label: {
-                                Image(systemName: task.done
-                                    ? "checkmark.circle.fill"
-                                    : "circle")
-                            }
-                            VStack(alignment: .leading) {
-                                Text(task.title)
-                                    .strikethrough(task.done)
-                                if !task.assignee.isEmpty {
-                                    Text("@\(task.assignee)")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
+                    ForEach(groups, id: \.name) { group in
+                        Section {
+                            ForEach(group.tasks) { task in
+                                HStack(spacing: 10) {
+                                    Button {
+                                        store.toggleTask(task)
+                                    } label: {
+                                        Image(systemName:
+                                            task.done
+                                            ? "checkmark.circle.fill"
+                                            : "circle")
+                                    }
+                                    Text(task.title)
+                                        .strikethrough(
+                                            task.done)
+                                    Spacer()
+                                    if !task.done &&
+                                        !task.assignee.isEmpty {
+                                        Button {
+                                            store.send(
+                                                "@\(task.assignee) " +
+                                                "Tugas untukmu: " +
+                                                "\(task.title). " +
+                                                "Kerjakan sesuai " +
+                                                "job kamu; kalau " +
+                                                "butuh bantuan, " +
+                                                "sebut @nama " +
+                                                "agent lain.")
+                                        } label: {
+                                            Image(systemName:
+                                                "paperplane.circle")
+                                                .font(.title3)
+                                        }
+                                        .disabled(store.busy)
+                                    }
+                                }
+                                .swipeActions {
+                                    Button("Hapus",
+                                           role: .destructive) {
+                                        store.deleteTask(task)
+                                    }
                                 }
                             }
+                        } header: {
+                            Text(group.name.isEmpty
+                                ? "Belum ditugaskan"
+                                : "Tugas @\(group.name)")
                         }
                     }
                 }
                 HStack {
                     TextField("Tugas baru…", text: $newTitle)
                         .textFieldStyle(.roundedBorder)
-                    TextField("@siapa", text: $assignee)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 90)
+                    Picker("@siapa", selection: $assignee) {
+                        Text("Pilih agent").tag("")
+                        ForEach(store.actors) { actor in
+                            Text("@\(actor.name)")
+                                .tag(actor.name)
+                        }
+                    }
+                    .pickerStyle(.menu)
                     Button("Tambah") {
                         store.addTask(newTitle,
                                       assignee: assignee)
-                        newTitle = ""; assignee = ""
+                        newTitle = ""
                     }
                     .disabled(newTitle.isEmpty)
                 }
                 .padding(12)
             }
             .navigationTitle("Tugas")
+        }
+    }
+
+    private var groups:
+        [(name: String, tasks: [TaskItem])] {
+        let grouped = Dictionary(
+            grouping: store.tasks, by: { $0.assignee })
+        return grouped.keys.sorted().map {
+            (name: $0, tasks: grouped[$0] ?? [])
         }
     }
 }

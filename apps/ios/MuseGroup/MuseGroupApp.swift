@@ -25,6 +25,12 @@ struct Actor: Identifiable, Codable, Hashable {
     /// sebagai parkir aktor ini. Relay hanya boleh kirim
     /// ke URL ini — tidak pernah ke obrolan utama.
     var parkedURL: String? = nil
+    /// Job description: batas kerja agent ini. Agent
+    /// hanya mengerjakan sesuai job-nya; di luar itu dia
+    /// minta bantuan agent lain lewat @nama.
+    var job: String? = nil
+    /// Foto agent manual (thumbnail JPEG base64).
+    var avatarThumb: String? = nil
 }
 
 struct Topic: Identifiable, Codable {
@@ -174,6 +180,7 @@ final class GroupStore: ObservableObject {
     /// Cek berkala tiap jendela aktor: online bila halaman
     /// muse.ai termuat, sudah login (ada kolom ketik),
     /// dan bukan halaman login.
+    private var avatarSyncTick = 0
     private func watchOnline() async {
         while !Task.isCancelled {
             var now: Set<String> = []
@@ -211,6 +218,15 @@ final class GroupStore: ObservableObject {
                 moved = true
             }
             if moved { save() }
+            // Foto akun (mis. Scout) otomatis mengikuti
+            // avatar akun Muse-nya, dicek berkala.
+            avatarSyncTick += 1
+            if avatarSyncTick % 6 == 1 {
+                for actor in actors
+                where actor.kind == "account" {
+                    await syncAccountAvatar(actor)
+                }
+            }
             try? await Task.sleep(nanoseconds: 5_000_000_000)
         }
     }
@@ -329,6 +345,108 @@ final class GroupStore: ObservableObject {
 
     func isParked(_ actor: Actor) -> Bool {
         actor.parkedURL != nil
+    }
+
+    func jobText(_ actor: Actor) -> String {
+        if let job = actor.job, !job.isEmpty {
+            return job
+        }
+        switch actor.name {
+        case "Scout":
+            return "Koordinator grup: membagi tugas ke " +
+                "agent yang tepat, merangkum hasil, dan " +
+                "memastikan keputusan akhir jelas."
+        case "Arsitek":
+            return "Desain & arsitektur: rancangan, " +
+                "keputusan desain, struktur, dan " +
+                "tampilan. Bukan menulis kode produksi."
+        case "Engineer":
+            return "Implementasi: menulis dan " +
+                "memperbaiki kode sesuai rancangan. " +
+                "Bukan mengubah keputusan desain sendiri."
+        case "QA":
+            return "Pengujian: menguji, mencari bug, " +
+                "dan memverifikasi perbaikan. Bukan " +
+                "memperbaiki kode sendiri."
+        default:
+            return actor.persona.isEmpty
+                ? actor.role : actor.persona
+        }
+    }
+
+    func setJob(_ actor: Actor, job: String) {
+        if let i = actors.firstIndex(
+            where: { $0.id == actor.id }) {
+            actors[i].job = job
+            save()
+        }
+    }
+
+    func setAvatar(_ actor: Actor, data: Data) {
+        let attachment = RelayAttachment(
+            name: "avatar.jpg", mime: "image/jpeg",
+            data: data)
+        if let i = actors.firstIndex(
+            where: { $0.id == actor.id }) {
+            actors[i].avatarThumb =
+                Self.thumbnailBase64(attachment)
+            save()
+        }
+    }
+
+    /// Ambil foto profil dari halaman muse.ai akun ini
+    /// (img avatar terbesar yang masuk akal) dan jadikan
+    /// foto aktornya. Agent tetap foto manual.
+    private func syncAccountAvatar(
+        _ actor: Actor) async {
+        guard let view = webViews[actor.id] else {
+            return
+        }
+        let src = (try? await view.evaluateJavaScript("""
+            (() => {
+              const imgs = [...document.images]
+                .filter(i => i.src &&
+                  i.naturalWidth >= 48 &&
+                  i.getBoundingClientRect().width >= 24 &&
+                  i.getBoundingClientRect().width <= 220);
+              const score = i => {
+                const t = ((i.alt || '') + ' ' +
+                  i.src).toLowerCase();
+                let n = i.getBoundingClientRect().width;
+                if (/avatar|profile|profil/.test(t)) {
+                  n += 500;
+                }
+                if (/logo|icon|sprite/.test(t)) n -= 500;
+                return n;
+              };
+              imgs.sort((a, b) => score(b) - score(a));
+              return imgs.length ? imgs[0].src : '';
+            })()
+            """)) as? String
+        guard let src, !src.isEmpty else { return }
+        let data: Data?
+        if src.hasPrefix("data:"),
+           let comma = src.firstIndex(of: ",") {
+            data = Data(base64Encoded: String(
+                src[src.index(after: comma)...]))
+        } else if let url = URL(string: src) {
+            data = try? await URLSession.shared
+                .data(from: url).0
+        } else {
+            data = nil
+        }
+        guard let data, UIImage(data: data) != nil
+        else { return }
+        let thumb = Self.thumbnailBase64(
+            RelayAttachment(name: "avatar.jpg",
+                            mime: "image/jpeg",
+                            data: data))
+        if let i = actors.firstIndex(
+            where: { $0.id == actor.id }),
+           actors[i].avatarThumb != thumb {
+            actors[i].avatarThumb = thumb
+            save()
+        }
     }
 
     func remove(_ actor: Actor) {
@@ -475,13 +593,25 @@ final class GroupStore: ObservableObject {
             typing.append(actor.name)
         }
         defer { typing.removeAll { $0 == actor.name } }
-        let persona = actor.kind == "agent"
-            ? "Kamu adalah agent \"\(actor.name)\" (\(actor.role)) " +
-              "di dalam satu akun Muse yang sama dengan agent lain. " +
-              (actor.persona.isEmpty ? "" :
-                "Persona/tugasmu: \(actor.persona) ") +
-              "Jawab HANYA sebagai \(actor.name).\n"
-            : ""
+        let roster = actors
+            .filter { $0.id != actor.id }
+            .map { "@\($0.name) (\($0.role))" }
+            .joined(separator: ", ")
+        let persona = "Kamu adalah " +
+            (actor.kind == "agent" ? "agent " : "") +
+            "\"\(actor.name)\" (\(actor.role)) di grup " +
+            "Muse Group.\n" +
+            "JOB KAMU: \(jobText(actor))\n" +
+            "ATURAN KERJA: Kerjakan HANYA yang sesuai " +
+            "job kamu, jangan asal mengerjakan bagian " +
+            "agent lain. Kalau permintaan di luar job " +
+            "kamu, atau kamu belum bisa/belum selesai " +
+            "mengerjakannya, jangan diam dan jangan " +
+            "mengarang: jelaskan singkat kendalanya " +
+            "lalu minta bantuan dengan menyebut @nama " +
+            "agent yang tepat. Anggota lain: " +
+            "\(roster).\n" +
+            "Jawab HANYA sebagai \(actor.name).\n"
         let topicTitle = topicId.flatMap { id in
             topics.first { $0.id == id }?.title }
         let relay = persona +
@@ -997,6 +1127,10 @@ window.__mgInputValue = () =>
     func addTask(_ title: String, assignee: String) {
         tasks.insert(TaskItem(title: title,
                               assignee: assignee), at: 0)
+        save()
+    }
+    func deleteTask(_ task: TaskItem) {
+        tasks.removeAll { $0.id == task.id }
         save()
     }
     func toggleTask(_ task: TaskItem) {
