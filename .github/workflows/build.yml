@@ -5,6 +5,12 @@ on:
   push:
     branches: [main]
 
+# Aturan Bang Mujer: build baru membatalkan run lama
+# yang masih berjalan/antre; hanya commit terbaru jalan.
+concurrency:
+  group: build-muse-group
+  cancel-in-progress: true
+    
 jobs:
   macos:
     name: macOS DMG (Rust + Tauri)
