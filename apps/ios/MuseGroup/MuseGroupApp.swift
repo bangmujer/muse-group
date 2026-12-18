@@ -43,6 +43,8 @@ struct Actor: Identifiable, Codable, Hashable {
     var skillMD: String? = nil
     var taskMD: String? = nil
     var agentsMD: String? = nil
+    /// Layanan aktor: "muse" (bawaan) atau "gemini".
+    var service: String? = nil
 }
 
 struct Topic: Identifiable, Codable {
@@ -144,6 +146,9 @@ struct RelayAttachment {
 @MainActor
 final class GroupStore: ObservableObject {
     @Published var actors: [Actor] = [
+        Actor(id: "gemini", name: "Gemini",
+              role: "Google Gemini", kind: "account",
+              accountId: "gemini", service: "gemini"),
         Actor(id: "scout", name: "Scout", role: "Koordinator",
               kind: "account", accountId: "scout"),
         Actor(id: "agent-arsitek", name: "Arsitek",
@@ -291,7 +296,7 @@ final class GroupStore: ObservableObject {
                           let parked = actor.parkedURL
                             ?? actor.lastURL
                             ?? (actor.kind == "account"
-                                ? "https://muse.ai/"
+                                ? serviceHome(actor)
                                 : nil),
                           let url = URL(string: parked) {
                     // Sering keputus: composer hilang
@@ -335,7 +340,7 @@ final class GroupStore: ObservableObject {
             var moved = false
             for actor in actors {
                 guard let url = webViews[actor.id]?.url,
-                      url.host == "muse.ai",
+                      url.host == serviceHost(actor),
                       !url.path.lowercased().contains("login"),
                       let i = actors.firstIndex(
                         where: { $0.id == actor.id }),
@@ -373,6 +378,16 @@ final class GroupStore: ObservableObject {
         }
     }
 
+    func serviceHost(_ actor: Actor) -> String {
+        let account = actors.first {
+            $0.id == actor.accountId } ?? actor
+        return account.service == "gemini"
+            ? "gemini.google.com" : "muse.ai"
+    }
+    func serviceHome(_ actor: Actor) -> String {
+        "https://" + serviceHost(actor) + "/"
+    }
+
     func webView(for actor: Actor) -> WKWebView {
         if let existing = webViews[actor.id] { return existing }
         let account = actors.first { $0.id == actor.accountId }
@@ -384,9 +399,10 @@ final class GroupStore: ObservableObject {
                 WKWebsiteDataStore(forIdentifier: uuid)
         }
         let view = WKWebView(frame: .zero, configuration: config)
+        let host = serviceHost(actor)
         let start = URL(string: actor.lastURL ?? "")
-            .flatMap { $0.host == "muse.ai" ? $0 : nil }
-            ?? URL(string: "https://muse.ai/")!
+            .flatMap { $0.host == host ? $0 : nil }
+            ?? URL(string: serviceHome(actor))!
         view.load(URLRequest(url: start))
         webViews[actor.id] = view
         return view
@@ -415,7 +431,7 @@ final class GroupStore: ObservableObject {
     @discardableResult
     func park(_ actor: Actor) -> String {
         guard let url = webViews[actor.id]?.url,
-              url.host == "muse.ai" else {
+              url.host == serviceHost(actor) else {
             status = "Buka dulu side chat khusus grup " +
                 "untuk @\(actor.name)."
             return status
@@ -1690,6 +1706,11 @@ window.__mgInputValue = () =>
                       name: "Travel",
                       role: "Tiket & Perjalanan",
                       kind: "agent", accountId: "scout"),
+                Actor(id: "gemini", name: "Gemini",
+                      role: "Google Gemini",
+                      kind: "account",
+                      accountId: "gemini",
+                      service: "gemini"),
             ]
             for d in defaults
             where !actors.contains(where: {
