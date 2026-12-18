@@ -45,6 +45,10 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                             .padding(6)
                     }
+                    Text("Total chat ini ≈\(store.messages.reduce(0) { $0 + mgTokens($1.text) }) token (estimasi)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.bottom, 4)
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 10) {
                             ForEach(store.messages) { message in
@@ -81,7 +85,9 @@ struct ContentView: View {
                                                 store: store,
                                                 permissionId: pid)
                                         }
-                                        Text(mgStamp(message.at))
+                                        Text(mgStamp(message.at) +
+                                             " · ≈\(mgTokens(message.text)) token")
+
                                             .font(.caption2)
                                             .foregroundStyle(
                                                 message.from == "Boss"
@@ -473,18 +479,7 @@ struct ContentView: View {
     /// AttributedString, tabel ditampilkan monospace bergaris.
     @ViewBuilder
     private func markdown(_ text: String) -> some View {
-        if text.contains("```") {
-            Text(text)
-                .font(.system(.caption, design: .monospaced))
-                .textSelection(.enabled)
-        } else if let attributed = try? AttributedString(
-            markdown: text,
-            options: .init(
-                interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
-            Text(attributed).textSelection(.enabled)
-        } else {
-            Text(text).textSelection(.enabled)
-        }
+        MarkdownView(text: text)
     }
 }
 
@@ -1455,9 +1450,9 @@ struct MessageBubbleView: View {
                     Label(name, systemImage: "paperclip")
                         .font(.caption.bold())
                 }
-                Text(message.text)
-                    .textSelection(.enabled)
-                Text(mgStamp(message.at))
+                MarkdownView(text: message.text)
+                Text(mgStamp(message.at) +
+                     " · ≈\(mgTokens(message.text)) token")
                     .font(.caption2)
                     .foregroundStyle(
                         message.from == "Boss"
@@ -1787,18 +1782,306 @@ struct PluginCatalogView: View {
 }
 
 /// Tab Catatan: catatan bersama grup.
+
+/// Estimasi token kasar: token asli akun Muse tidak
+/// terekspos ke aplikasi, jadi ini perkiraan ±4
+/// karakter per token, selalu dilabeli estimasi.
+func mgTokens(_ text: String) -> Int {
+    max(1, Int((Double(text.count) / 4.0).rounded()))
+}
+
+/// Render Markdown: heading besar/kecil, tebal/miring/
+/// coret/kode inline, blok kode berlabel bahasa +
+/// tombol Salin, tabel, daftar, kutipan.
+struct MarkdownView: View {
+    let text: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(blocks.enumerated()),
+                    id: \.offset) { _, block in
+                blockView(block)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private enum Block {
+        case heading(Int, String)
+        case code(String, String)
+        case table([[String]])
+        case list([String], Bool)
+        case quote(String)
+        case rule
+        case paragraph(String)
+    }
+
+    private var blocks: [Block] {
+        var result: [Block] = []
+        let lines = text.components(separatedBy: "\n")
+        var i = 0
+        while i < lines.count {
+            let line = lines[i]
+            let trimmed = line.trimmingCharacters(
+                in: .whitespaces)
+            if trimmed.hasPrefix("```") {
+                let lang = String(trimmed.dropFirst(3))
+                    .trimmingCharacters(in: .whitespaces)
+                var code: [String] = []
+                i += 1
+                while i < lines.count &&
+                    !lines[i].trimmingCharacters(
+                        in: .whitespaces)
+                        .hasPrefix("```") {
+                    code.append(lines[i]); i += 1
+                }
+                result.append(.code(
+                    lang.isEmpty ? "kode" : lang,
+                    code.joined(separator: "\n")))
+            } else if let match = trimmed.range(
+                of: "^#{1,6}\\s+", options: .regularExpression) {
+                let level = trimmed[..<match.upperBound]
+                    .filter { $0 == "#" }.count
+                result.append(.heading(
+                    level,
+                    String(trimmed[match.upperBound...])))
+            } else if trimmed == "---" ||
+                        trimmed == "***" {
+                result.append(.rule)
+            } else if trimmed.hasPrefix("> ") {
+                result.append(.quote(
+                    String(trimmed.dropFirst(2))))
+            } else if trimmed.hasPrefix("|") &&
+                        i + 1 < lines.count &&
+                        lines[i + 1].contains("---") {
+                var rows: [[String]] = [cells(trimmed)]
+                i += 2
+                while i < lines.count &&
+                    lines[i].trimmingCharacters(
+                        in: .whitespaces)
+                        .hasPrefix("|") {
+                    rows.append(cells(lines[i])); i += 1
+                }
+                result.append(.table(rows))
+                continue
+            } else if trimmed.hasPrefix("- ") ||
+                        trimmed.hasPrefix("* ") ||
+                        trimmed.range(
+                            of: "^\\d+[.)]\\s+",
+                            options: .regularExpression)
+                            != nil {
+                let ordered = trimmed.first?
+                    .isNumber == true
+                var items: [String] = []
+                while i < lines.count {
+                    let t = lines[i].trimmingCharacters(
+                        in: .whitespaces)
+                    if t.hasPrefix("- ") ||
+                        t.hasPrefix("* ") {
+                        items.append(
+                            String(t.dropFirst(2)))
+                    } else if let m = t.range(
+                        of: "^\\d+[.)]\\s+",
+                        options: .regularExpression) {
+                        items.append(
+                            String(t[m.upperBound...]))
+                    } else { break }
+                    i += 1
+                }
+                result.append(.list(items, ordered))
+                continue
+            } else if !trimmed.isEmpty {
+                result.append(.paragraph(trimmed))
+            }
+            i += 1
+        }
+        return result.isEmpty
+            ? [.paragraph(text)] : result
+    }
+
+    private func cells(_ row: String) -> [String] {
+        row.trimmingCharacters(in: .whitespaces)
+            .trimmingCharacters(
+                in: CharacterSet(charactersIn: "|"))
+            .components(separatedBy: "|")
+            .map { $0.trimmingCharacters(
+                in: .whitespaces) }
+    }
+
+    @ViewBuilder
+    private func blockView(_ block: Block) -> some View {
+        switch block {
+        case .heading(let level, let title):
+            inline(title)
+                .font(level <= 1 ? .title3.bold()
+                    : level == 2 ? .headline
+                    : .subheadline.bold())
+                .padding(.top, 4)
+        case .code(let lang, let code):
+            CodeBlockView(lang: lang, code: code)
+        case .table(let rows):
+            ScrollView(.horizontal, showsIndicators: false) {
+                Grid(alignment: .leading,
+                     horizontalSpacing: 14,
+                     verticalSpacing: 6) {
+                    ForEach(Array(rows.enumerated()),
+                            id: \.offset) { index, row in
+                        GridRow {
+                            ForEach(Array(row.enumerated()),
+                                    id: \.offset) { _, cell in
+                                inline(cell)
+                                    .font(index == 0
+                                        ? .caption.bold()
+                                        : .caption)
+                            }
+                        }
+                        if index == 0 { Divider() }
+                    }
+                }
+                .padding(10)
+            }
+            .background(.ultraThinMaterial,
+                        in: RoundedRectangle(
+                            cornerRadius: 12))
+        case .list(let items, let ordered):
+            VStack(alignment: .leading, spacing: 3) {
+                ForEach(Array(items.enumerated()),
+                        id: \.offset) { index, item in
+                    HStack(alignment: .top, spacing: 6) {
+                        Text(ordered
+                            ? "\(index + 1)." : "•")
+                            .font(.subheadline)
+                        inline(item)
+                    }
+                }
+            }
+        case .quote(let quoted):
+            HStack(spacing: 8) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(.secondary)
+                    .frame(width: 3)
+                inline(quoted).italic()
+                    .foregroundStyle(.secondary)
+            }
+        case .rule:
+            Divider()
+        case .paragraph(let paragraph):
+            inline(paragraph)
+        }
+    }
+
+    private func inline(_ text: String) -> Text {
+        if let attributed = try? AttributedString(
+            markdown: text,
+            options: .init(
+                interpretedSyntax:
+                    .inlineOnlyPreservingWhitespace)) {
+            return Text(attributed)
+        }
+        return Text(text)
+    }
+}
+
+/// Blok kode berlabel bahasa (js/php/dll) + Salin.
+struct CodeBlockView: View {
+    let lang: String
+    let code: String
+    @State private var copied = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text(lang.uppercased())
+                    .font(.caption2.bold())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = code
+                    copied = true
+                } label: {
+                    Label(copied ? "Tersalin" : "Salin",
+                          systemImage: copied
+                            ? "checkmark" : "doc.on.doc")
+                        .font(.caption2)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            ScrollView(.horizontal,
+                       showsIndicators: false) {
+                Text(code)
+                    .font(.system(.caption,
+                                  design: .monospaced))
+                    .textSelection(.enabled)
+                    .padding(10)
+            }
+        }
+        .background(Color.black.opacity(0.85),
+                    in: RoundedRectangle(cornerRadius: 12))
+        .foregroundStyle(.white)
+    }
+}
+
+/// Tab Catatan: Liquid Glass, pratinjau Markdown,
+/// hitung kata + estimasi token, tombol salin.
 struct NotesView: View {
     @ObservedObject var store: GroupStore
     @State private var draft = ""
+    @State private var preview = true
+    @State private var copied = false
     var body: some View {
         NavigationStack {
-            TextEditor(text: $draft)
-                .padding(8)
-                .onAppear { draft = store.notes }
-                .onChange(of: draft) { _, value in
-                    store.saveNotes(value)
+            VStack(spacing: 12) {
+                Picker("Mode", selection: $preview) {
+                    Text("Pratinjau").tag(true)
+                    Text("Tulis").tag(false)
                 }
-                .navigationTitle("Catatan Bersama")
+                .pickerStyle(.segmented)
+                if preview {
+                    ScrollView {
+                        MarkdownView(text: draft)
+                            .padding(16)
+                            .frame(maxWidth: .infinity,
+                                   alignment: .leading)
+                            .background(
+                                .ultraThinMaterial,
+                                in: RoundedRectangle(
+                                    cornerRadius: 20))
+                    }
+                } else {
+                    TextEditor(text: $draft)
+                        .padding(8)
+                        .background(
+                            .ultraThinMaterial,
+                            in: RoundedRectangle(
+                                cornerRadius: 20))
+                }
+                HStack {
+                    Text("\(words) kata · ≈\(mgTokens(draft)) token (estimasi)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        UIPasteboard.general.string = draft
+                        copied = true
+                    } label: {
+                        Label(copied ? "Tersalin"
+                                     : "Salin catatan",
+                              systemImage: copied
+                                ? "checkmark" : "doc.on.doc")
+                            .font(.caption)
+                    }
+                }
+            }
+            .padding(12)
+            .navigationTitle("Catatan Bersama")
+            .onAppear { draft = store.notes }
+            .onChange(of: draft) { _, value in
+                store.saveNotes(value)
+            }
         }
+    }
+    private var words: Int {
+        draft.split(whereSeparator: {
+            $0.isWhitespace
+        }).count
     }
 }
