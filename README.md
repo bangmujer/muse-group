@@ -18,7 +18,15 @@ Relay hub opsional untuk berbagi grup antar perangkat ada di
 `src/worker.js` (Cloudflare Worker + KV). Tanpa hub pun grup
 berjalan lokal di satu perangkat.
 
-## Fitur iOS
+## Paritas penuh
+
+Apa yang ada di iOS wajib ada juga di Android + Windows +
+macOS, termasuk fitur iOS berikutnya. Checklist-nya di
+[`docs/PARITY.md`](docs/PARITY.md); pengecualian khusus iOS
+(mis. audio senyap) diganti padanan platformnya (foreground
+service Android, jendela aktor desktop).
+
+## Fitur iOS (dan paritasnya di platform lain)
 
 - **Tab Chat, Diskusi, Tugas, Kru, Plugin, Catatan** — UI Liquid
   Glass ala iOS 26, tema terang/gelap, tab bar kaca melayang.
