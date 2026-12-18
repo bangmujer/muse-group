@@ -1,5 +1,7 @@
 import SwiftUI
 import UIKit
+import PhotosUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @StateObject private var store = GroupStore()
@@ -11,6 +13,11 @@ struct ContentView: View {
     @State private var selectingChat = false
     @State private var selectedChat: Set<UUID> = []
     @State private var confirmClearChat = false
+    @State private var pendingAttachment:
+        RelayAttachment?
+    @State private var photoItem: PhotosPickerItem?
+    @State private var showingPhotoPicker = false
+    @State private var showingFilePicker = false
 
     var body: some View {
         ZStack {
@@ -66,6 +73,7 @@ struct ContentView: View {
                                             .font(.caption.bold())
                                             .foregroundStyle(
                                                 .secondary)
+                                        attachmentView(message)
                                         markdown(message.text)
                                         Text(mgStamp(message.at))
                                             .font(.caption2)
@@ -148,7 +156,31 @@ struct ContentView: View {
                                 selectedChat = []
                             })
                     } else {
+                    if let pendingAttachment {
+                        AttachmentChip(
+                            attachment: pendingAttachment) {
+                            self.pendingAttachment = nil
+                        }
+                    }
                     HStack(spacing: 10) {
+                        Menu {
+                            Button {
+                                showingPhotoPicker = true
+                            } label: {
+                                Label("Foto",
+                                      systemImage: "photo")
+                            }
+                            Button {
+                                showingFilePicker = true
+                            } label: {
+                                Label("File",
+                                      systemImage: "doc")
+                            }
+                        } label: {
+                            Image(systemName:
+                                "plus.circle.fill")
+                                .font(.system(size: 30))
+                        }
                         TextField("Pesan grup… @agent, @akun, @all",
                                   text: $composer)
                             .padding(.horizontal, 16)
@@ -168,12 +200,19 @@ struct ContentView: View {
                         Button {
                             let text = composer
                             composer = ""
-                            store.send(text)
+                            let attachment =
+                                pendingAttachment
+                            pendingAttachment = nil
+                            store.send(
+                                text,
+                                attachment: attachment)
                         } label: {
                             Image(systemName: "arrow.up.circle.fill")
                                 .font(.system(size: 34))
                         }
-                        .disabled(store.busy || composer.isEmpty)
+                        .disabled(store.busy ||
+                            (composer.isEmpty &&
+                             pendingAttachment == nil))
                     }
                     .padding(12)
                     }
@@ -192,6 +231,51 @@ struct ContentView: View {
                         Image(systemName: "ellipsis.circle")
                     }
                     Button("Panduan") { showingGuide = true }
+                }
+                .photosPicker(
+                    isPresented: $showingPhotoPicker,
+                    selection: $photoItem,
+                    matching: .images)
+                .onChange(of: photoItem) { _, item in
+                    guard let item else { return }
+                    Task {
+                        if let data = try? await item
+                            .loadTransferable(
+                                type: Data.self) {
+                            pendingAttachment =
+                                RelayAttachment(
+                                    name: "foto.jpg",
+                                    mime: "image/jpeg",
+                                    data: data)
+                        }
+                        photoItem = nil
+                    }
+                }
+                .fileImporter(
+                    isPresented: $showingFilePicker,
+                    allowedContentTypes: [.item]) {
+                    result in
+                    if let url = try? result.get() {
+                        let scoped = url
+                            .startAccessingSecurityScopedResource()
+                        defer {
+                            if scoped {
+                                url.stopAccessingSecurityScopedResource()
+                            }
+                        }
+                        if let data = try? Data(
+                            contentsOf: url) {
+                            let mime = UTType(
+                                filenameExtension:
+                                    url.pathExtension)?
+                                .preferredMIMEType ??
+                                "application/octet-stream"
+                            pendingAttachment =
+                                RelayAttachment(
+                                    name: url.lastPathComponent,
+                                    mime: mime, data: data)
+                        }
+                    }
                 }
                 .confirmationDialog(
                     "Hapus semua chat grup?",
@@ -317,6 +401,24 @@ struct ContentView: View {
                 .frame(width: 11, height: 11)
                 .overlay(Circle().stroke(.background,
                                          lineWidth: 2))
+        }
+    }
+
+    @ViewBuilder
+    private func attachmentView(
+        _ message: GroupMessage) -> some View {
+        if let thumb = message.attachmentThumb,
+           let data = Data(base64Encoded: thumb),
+           let image = UIImage(data: data) {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: 240, maxHeight: 240)
+                .clipShape(RoundedRectangle(
+                    cornerRadius: 14))
+        } else if let name = message.attachmentName {
+            Label(name, systemImage: "paperclip")
+                .font(.caption.bold())
         }
     }
 
@@ -712,6 +814,49 @@ struct ActorAvatarView: View {
     }
 }
 
+/// Chip lampiran menunggu terkirim di atas composer.
+struct AttachmentChip: View {
+    let attachment: RelayAttachment
+    let onRemove: () -> Void
+    var body: some View {
+        HStack(spacing: 8) {
+            if attachment.mime.hasPrefix("image/"),
+               let image = UIImage(
+                   data: attachment.data) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 44, height: 44)
+                    .clipShape(RoundedRectangle(
+                        cornerRadius: 10))
+            } else {
+                Image(systemName: "doc.fill")
+                    .font(.title2)
+            }
+            VStack(alignment: .leading) {
+                Text(attachment.name)
+                    .font(.caption.bold())
+                    .lineLimit(1)
+                Text(ByteCountFormatter.string(
+                    fromByteCount: Int64(
+                        attachment.data.count),
+                    countStyle: .file))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button {
+                onRemove()
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial)
+    }
+}
+
 /// Bilah pilih-banyak: pilih semua, batal, hapus terpilih.
 struct SelectionBar: View {
     let count: Int
@@ -1041,6 +1186,21 @@ struct MessageBubbleView: View {
                 Text(message.from)
                     .font(.caption.bold())
                     .foregroundStyle(.secondary)
+                if let thumb = message.attachmentThumb,
+                   let data = Data(base64Encoded: thumb),
+                   let image = UIImage(data: data) {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: 240,
+                               maxHeight: 240)
+                        .clipShape(RoundedRectangle(
+                            cornerRadius: 14))
+                } else if let name =
+                    message.attachmentName {
+                    Label(name, systemImage: "paperclip")
+                        .font(.caption.bold())
+                }
                 Text(message.text)
                     .textSelection(.enabled)
                 Text(mgStamp(message.at))

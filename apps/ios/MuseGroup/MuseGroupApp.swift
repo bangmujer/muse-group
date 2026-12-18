@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import WebKit
 import AVFoundation
 
@@ -73,6 +74,18 @@ struct GroupMessage: Identifiable, Codable {
     var from: String
     var text: String
     var at = Date()
+    var attachmentName: String? = nil
+    /// Thumbnail JPEG kecil (base64) untuk pratinjau foto.
+    var attachmentThumb: String? = nil
+}
+
+/// Lampiran yang diteruskan ke jendela muse.ai aktor
+/// lewat input file-nya. Data penuh hanya di memori,
+/// tidak disimpan ke riwayat.
+struct RelayAttachment {
+    let name: String
+    let mime: String
+    let data: Data
 }
 
 @MainActor
@@ -349,11 +362,21 @@ final class GroupStore: ObservableObject {
     /// Kirim ke chat utama (topicId nil) atau ke chat
     /// khusus satu topik diskusi. Balasan relay masuk ke
     /// tempat yang sama.
-    func send(_ text: String, topicId: UUID? = nil) {
-        guard !busy, !text.isEmpty else { return }
+    func send(_ text: String, topicId: UUID? = nil,
+              attachment: RelayAttachment? = nil) {
+        guard !busy,
+              !text.isEmpty || attachment != nil
+        else { return }
         busy = true
-        append(GroupMessage(from: "Boss", text: text),
-               topicId: topicId)
+        let shown = text.isEmpty
+            ? "[Lampiran: \(attachment?.name ?? "file")]"
+            : text
+        append(GroupMessage(
+            from: "Boss", text: shown,
+            attachmentName: attachment?.name,
+            attachmentThumb: attachment.flatMap {
+                Self.thumbnailBase64($0)
+            }), topicId: topicId)
         sendTask = Task {
             // Paralel antar akun, antre di dalam satu akun
             // (agent 1 akun berbagi sesi, jangan tabrakan).
@@ -365,8 +388,9 @@ final class GroupStore: ObservableObject {
                         for actor in lane {
                             await self.deliver(
                                 actor, from: "Boss",
-                                text: text, hop: 0,
-                                topicId: topicId)
+                                text: shown, hop: 0,
+                                topicId: topicId,
+                                attachment: attachment)
                         }
                     }
                 }
@@ -377,6 +401,25 @@ final class GroupStore: ObservableObject {
     }
 
     func cancelSend() { sendTask?.cancel() }
+
+    static func thumbnailBase64(
+        _ attachment: RelayAttachment) -> String? {
+        guard attachment.mime.hasPrefix("image/"),
+              let image = UIImage(data: attachment.data)
+        else { return nil }
+        let maxSide: CGFloat = 480
+        let scale = min(1, maxSide /
+            max(image.size.width, image.size.height))
+        let size = CGSize(
+            width: image.size.width * scale,
+            height: image.size.height * scale)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let thumb = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+        return thumb.jpegData(compressionQuality: 0.7)?
+            .base64EncodedString()
+    }
 
     func append(_ message: GroupMessage,
                 topicId: UUID?) {
@@ -424,7 +467,9 @@ final class GroupStore: ObservableObject {
 
     private func deliver(_ actor: Actor, from: String,
                          text: String, hop: Int,
-                         topicId: UUID? = nil) async {
+                         topicId: UUID? = nil,
+                         attachment: RelayAttachment? = nil)
+        async {
         status = "Mengantar ke \(actor.name)…"
         if !typing.contains(actor.name) {
             typing.append(actor.name)
@@ -492,8 +537,10 @@ final class GroupStore: ObservableObject {
     /// Enter terverifikasi, panen beda himpunan baris baru
     /// sesudah pesan terkirim. Mekanisme diadaptasi dari
     /// resep Muse-Productive (pianpilova-web).
-    private func relaySend(_ actor: Actor,
-                           _ text: String) async -> String? {
+    private func relaySend(
+        _ actor: Actor, _ text: String,
+        attachment: RelayAttachment? = nil)
+        async -> String? {
         let view = webView(for: actor)
         // Gerbang parkir: relay tidak pernah kirim ke
         // obrolan utama. Tanpa parkir side chat, berhenti
@@ -569,6 +616,30 @@ final class GroupStore: ObservableObject {
             status = "Isi kolom \(actor.name) tidak " +
                 "terverifikasi. \(fillDiag)"
             return nil
+        }
+        // Lampiran: suntikkan ke input file muse.ai
+        // sebelum menekan kirim.
+        if let attachment {
+            let attached = (try? await view
+                .callAsyncJavaScript(
+                    "return await window.__mgAttach(" +
+                    "name, mime, b64);",
+                    arguments: [
+                        "name": attachment.name,
+                        "mime": attachment.mime,
+                        "b64": attachment.data
+                            .base64EncodedString(),
+                    ],
+                    in: nil, contentWorld: .page))
+                as? String
+            if attached != "attached" {
+                lastError[actor.name] =
+                    "lampiran gagal ditempel (" +
+                    "\(attached ?? "tanpa hasil"))"
+                return nil
+            }
+            try? await Task.sleep(
+                nanoseconds: 1_500_000_000)
         }
         // Tombol kirim dulu (Enter di composer mobile
         // sering cuma membuat baris baru), Enter cadangan.
@@ -831,6 +902,55 @@ window.__mgFill = async (text) => {
   await sleep(300);
   if (check()) return diag(true, 'direct');
   return diag(false, 'semua-strategi-gagal');
+};
+window.__mgAttach = async (name, mime, b64) => {
+  const bytes = Uint8Array.from(atob(b64),
+    c => c.charCodeAt(0));
+  const file = new File([bytes], name, {type: mime});
+  const findInput = () =>
+    document.querySelector('input[type="file"]');
+  let input = findInput();
+  if (!input) {
+    const btns = [...document.querySelectorAll(
+      'button, [role="button"]')];
+    const label = e => ((e.getAttribute(
+      'aria-label') || '') + ' ' +
+      (e.textContent || '')).toLowerCase();
+    const hit = btns.find(e =>
+      /lampiran|attach|unggah|upload|tambah file|add file/
+        .test(label(e)) && e.offsetParent !== null);
+    if (hit) {
+      hit.click();
+      await new Promise(r => setTimeout(r, 900));
+      input = findInput();
+    }
+  }
+  if (input) {
+    try {
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      input.files = dt.files;
+      input.dispatchEvent(new Event('input',
+        {bubbles: true}));
+      input.dispatchEvent(new Event('change',
+        {bubbles: true}));
+      return 'attached';
+    } catch (e) { /* lanjut ke drop */ }
+  }
+  // Cadangan: jatuhkan file ke kolom ketik.
+  const box = window.__mgComposer &&
+    window.__mgComposer();
+  if (box) {
+    const dt = new DataTransfer();
+    dt.items.add(file);
+    for (const type of ['dragenter','dragover','drop']) {
+      box.dispatchEvent(new DragEvent(type,
+        {bubbles: true, cancelable: true,
+         dataTransfer: dt}));
+    }
+    return 'attached';
+  }
+  return 'no-input';
 };
 window.__mgEnter = () => {
   const input = window.__mgComposer();
