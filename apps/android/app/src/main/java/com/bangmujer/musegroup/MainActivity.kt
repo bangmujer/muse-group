@@ -1307,7 +1307,7 @@ fun MentionBar(composer: String, actors: List<Actor>,
             .forEach { actor ->
                 FilterChip(selected = false, onClick = {
                     val parts = composer.split(" ")
-                        .dropLast() + "@${actor.name}"
+                        .dropLast(1) + "@${actor.name}"
                     onInsert(parts.joinToString(" ") + " ")
                 }, label = {
                     Row(verticalAlignment =
@@ -1320,7 +1320,7 @@ fun MentionBar(composer: String, actors: List<Actor>,
             }
         if ("all".startsWith(query)) {
             FilterChip(selected = false, onClick = {
-                val parts = composer.split(" ").dropLast() + "@all"
+                val parts = composer.split(" ").dropLast(1) + "@all"
                 onInsert(parts.joinToString(" ") + " ")
             }, label = { Text("@all — semua") })
         }
