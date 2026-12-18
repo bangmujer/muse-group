@@ -32,7 +32,7 @@ struct ContentView: View {
             ForEach(store.actors) { actor in
                 WebViewBox(view: store.webView(for: actor))
                     .frame(width: 390, height: 700)
-                    .opacity(0.01)
+                    .opacity(0.001)
                     .allowsHitTesting(false)
                     .zIndex(10)
             }
