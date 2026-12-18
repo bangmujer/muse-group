@@ -729,7 +729,8 @@ final class GroupStore: ObservableObject {
             "[Muse Group — dari \(from)] \(text)\n" +
             "Balas di grup; sebut @nama bila perlu membangunkan " +
             "anggota lain."
-        guard let reply = await relaySend(actor, relay),
+        guard let reply = await relaySend(
+            actor, relay, attachment: attachment),
               !reply.isEmpty else {
             if !Task.isCancelled {
                 append(GroupMessage(
@@ -822,8 +823,8 @@ final class GroupStore: ObservableObject {
             if Task.isCancelled { return nil }
             _ = try? await view.evaluateJavaScript(relayJS)
             let probe = try? await view.evaluateJavaScript(
-                "!!document.querySelector(" +
-                "'textarea,[contenteditable=true]')")
+                "!!(window.__mgComposer && " +
+                "window.__mgComposer())")
             if (probe as? Bool) == true { ready = true; break }
             try? await Task.sleep(nanoseconds: 1_000_000_000)
         }
@@ -841,8 +842,28 @@ final class GroupStore: ObservableObject {
         // yang berhasil / alasan gagal) untuk screenshot.
         var fillDiag = ""
         var filledOK = false
-        for attempt in 0..<3 {
-            if attempt > 0 {
+        for attempt in 0..<4 {
+            if attempt == 1 {
+                // Pemulihan: webview mungkin kembali ke
+                // daftar chat/home atau composer hilang.
+                // Muat ulang URL parkir dan tunggu siap.
+                view.load(URLRequest(url: parkedURL))
+                try? await Task.sleep(
+                    nanoseconds: 3_500_000_000)
+                _ = try? await view
+                    .evaluateJavaScript(relayJS)
+                for _ in 0..<15 {
+                    let probe = try? await view
+                        .evaluateJavaScript(
+                            "!!(window.__mgComposer && " +
+                            "window.__mgComposer())")
+                    if (probe as? Bool) == true { break }
+                    _ = try? await view
+                        .evaluateJavaScript(relayJS)
+                    try? await Task.sleep(
+                        nanoseconds: 1_000_000_000)
+                }
+            } else if attempt > 1 {
                 _ = try? await view.evaluateJavaScript(relayJS)
                 try? await Task.sleep(
                     nanoseconds: 700_000_000)
@@ -1015,7 +1036,7 @@ window.__mgComposer = () => {
     if (el.disabled || el.readOnly) continue;
     const r = el.getBoundingClientRect();
     const cs = getComputedStyle(el);
-    if (r.width < 150 || r.height < 18) continue;
+    if (r.width < 80 || r.height < 14) continue;
     if (cs.display === 'none' ||
         cs.visibility === 'hidden') continue;
     const hint = ((el.getAttribute('placeholder') || '') +
