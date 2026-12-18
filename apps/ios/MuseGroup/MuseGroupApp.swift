@@ -45,6 +45,10 @@ struct Actor: Identifiable, Codable, Hashable {
     var agentsMD: String? = nil
     /// Layanan aktor: "muse" (bawaan) atau "gemini".
     var service: String? = nil
+    /// Aktor format OpenAI: base URL, API key, model.
+    var apiBase: String? = nil
+    var apiKey: String? = nil
+    var apiModel: String? = nil
 }
 
 struct Topic: Identifiable, Codable {
@@ -178,6 +182,12 @@ final class GroupStore: ObservableObject {
               role: "Mistral Le Chat", kind: "account",
               accountId: "mistral",
               job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "mistral"),
+        Actor(id: "openai", name: "OpenAI",
+              role: "Format OpenAI (API)", kind: "account",
+              accountId: "openai",
+              job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "openai",
+              apiBase: "https://api.openai.com/v1",
+              apiModel: "gpt-4o-mini"),
         Actor(id: "scout", name: "Scout", role: "Koordinator",
               kind: "account", accountId: "scout"),
         Actor(id: "agent-arsitek", name: "Arsitek",
@@ -1164,6 +1174,46 @@ final class GroupStore: ObservableObject {
         }
     }
 
+    /// Aktor format OpenAI: POST chat/completions.
+    private func openAIReply(_ actor: Actor,
+                             _ text: String) async -> String? {
+        let base = actor.apiBase
+            ?? "https://api.openai.com/v1"
+        guard let key = actor.apiKey, !key.isEmpty,
+              let url = URL(string: base +
+                "/chat/completions") else {
+            lastError[actor.name] =
+                "API key belum diisi di menu Kru"
+            return nil
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("Bearer " + key,
+                     forHTTPHeaderField: "Authorization")
+        req.setValue("application/json",
+                     forHTTPHeaderField: "Content-Type")
+        let body: [String: Any] = [
+            "model": actor.apiModel ?? "gpt-4o-mini",
+            "messages": [["role": "user",
+                          "content": text]]]
+        req.httpBody = try? JSONSerialization
+            .data(withJSONObject: body)
+        guard let (data, _) = try? await URLSession
+            .shared.data(for: req),
+              let obj = try? JSONSerialization
+                .jsonObject(with: data) as? [String: Any],
+              let choices = obj["choices"]
+                as? [[String: Any]],
+              let msg = choices.first?["message"]
+                as? [String: Any],
+              let content = msg["content"] as? String
+        else {
+            lastError[actor.name] = "API tidak menjawab"
+            return nil
+        }
+        return content
+    }
+
     private func isEmptyConfirmation(_ text: String) -> Bool {
         let ok: Set<String> = ["siap", "oke", "ok", "hadir", "aman",
             "masuk", "diterima", "baik", "beres", "noted", "mantap",
@@ -1183,6 +1233,9 @@ final class GroupStore: ObservableObject {
         _ actor: Actor, _ text: String,
         attachment: RelayAttachment? = nil)
         async -> String? {
+        if actor.service == "openai" {
+            return await openAIReply(actor, text)
+        }
         let view = webView(for: actor)
         // Gerbang parkir: relay tidak pernah kirim ke
         // obrolan utama. Tanpa parkir side chat, berhenti
