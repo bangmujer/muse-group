@@ -166,6 +166,18 @@ final class GroupStore: ObservableObject {
               role: "Qwen AI", kind: "account",
               accountId: "qwen",
               job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "qwen"),
+        Actor(id: "copilot", name: "Copilot",
+              role: "Microsoft Copilot", kind: "account",
+              accountId: "copilot",
+              job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "copilot"),
+        Actor(id: "grok", name: "Grok",
+              role: "Grok AI", kind: "account",
+              accountId: "grok",
+              job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "grok"),
+        Actor(id: "mistral", name: "Mistral",
+              role: "Mistral Le Chat", kind: "account",
+              accountId: "mistral",
+              job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "mistral"),
         Actor(id: "scout", name: "Scout", role: "Koordinator",
               kind: "account", accountId: "scout"),
         Actor(id: "agent-arsitek", name: "Arsitek",
@@ -403,6 +415,9 @@ final class GroupStore: ObservableObject {
         case "deepseek": return "chat.deepseek.com"
         case "kimi": return "www.kimi.com"
         case "qwen": return "chat.qwen.ai"
+        case "copilot": return "copilot.microsoft.com"
+        case "grok": return "grok.com"
+        case "mistral": return "chat.mistral.ai"
         default: return "muse.ai"
         }
     }
@@ -1740,6 +1755,18 @@ window.__mgInputValue = () =>
                       job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "gemini"),
             ]
             for d in defaults + [Actor(
+                id: "copilot", name: "Copilot",
+                role: "Microsoft Copilot", kind: "account",
+                accountId: "copilot",
+                job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "copilot"), Actor(
+                id: "grok", name: "Grok",
+                role: "Grok AI", kind: "account",
+                accountId: "grok",
+                job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "grok"), Actor(
+                id: "mistral", name: "Mistral",
+                role: "Mistral Le Chat", kind: "account",
+                accountId: "mistral",
+                job: "Riset & Multimodal: meneliti topik, membaca foto/video/dokumen, merangkum, membandingkan pilihan, dan memberi pendapat kedua. Bukan eksekutor file/kode; hasil riset diserahkan ke @Scout atau agent terkait untuk dieksekusi.", service: "mistral"), Actor(
                 id: "deepseek", name: "DeepSeek",
                 role: "DeepSeek AI", kind: "account",
                 accountId: "deepseek",
