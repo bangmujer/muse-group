@@ -318,6 +318,12 @@ final class GroupStore: ObservableObject {
     private var lastRecover: [String: Date] = [:]
     private func watchOnline() async {
         while !Task.isCancelled {
+            for view in webViews.values {
+                view.evaluateJavaScript(
+                    "document.activeElement&&" +
+                    "document.activeElement.blur()",
+                    completionHandler: nil)
+            }
             var now: Set<String> = []
             for actor in actors {
                 // Aktor API: tidak ada jendela/login/
