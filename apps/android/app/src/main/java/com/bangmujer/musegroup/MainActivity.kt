@@ -644,9 +644,7 @@ fun MuseGroupApp() {
         return last + "\n\n[balasan mungkin terpotong: " +
             "timeout panen, cek jendela aktor]"
     }
-    // @nama hanya bila batas kata (persis iOS).
-            "(?![a-z0-9])").containsMatchIn(text.lowercase())
-
+    
     suspend fun deliver(actor: Actor, from: String, text: String,
                         hop: Int, attach: Attachment?,
                         visited: Set<String> = emptySet()) {
