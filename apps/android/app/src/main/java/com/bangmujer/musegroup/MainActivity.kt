@@ -872,7 +872,7 @@ fun MuseGroupApp() {
                         verticalAlignment =
                             Alignment.CenterVertically) {
                         OutlinedButton(onClick = {
-                            attachLauncher.launch("*/*")
+                            attachLauncher.launch("*" + "/" + "*")
                         }) { Text("+") }
                         OutlinedTextField(
                             value = composer,
