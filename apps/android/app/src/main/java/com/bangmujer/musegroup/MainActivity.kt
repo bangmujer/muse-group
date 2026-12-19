@@ -342,71 +342,8 @@ fun MuseGroupApp() {
         } else messages = messages + message
         save()
     }
-    fun targets(text: String): List<Actor> {
-        val topic = currentTopic()
-        // Agent mati tidak dibangunkan @all/@semua/@nama,
-        // termasuk sebagai peserta diskusi (persis iOS).
-        val alive = actors.filter { it.enabled }
-        val pool = if (topic != null && topic.participantIds.isNotEmpty())
-            alive.filter { it.id in topic.participantIds } else alive
-        val lower = " " + text.lowercase() + " "
-        if (mentions(lower, "all") ||
-            mentions(lower, "semua")) {
-            val withAgents = pool.filter { it.kind == "agent" }
-                .map { it.accountId }.toSet()
-            return pool.filter {
-                it.kind == "agent" || it.accountId !in withAgents }
-        }
-        val hit = pool.filter { mentions(lower, it.name) }
-        return hit.ifEmpty { targets("@all") }
-    }
-    suspend fun rows(view: WebView): List<String> {
-        val raw = view.js(
-            "JSON.stringify(window.__mgRows ? window.__mgRows() : [])")
-        return runCatching {
-            val array = JSONArray(raw)
-            List(array.length()) { array.optString(it) }
-        }.getOrDefault(emptyList())
-    }
-    /** Baris baru beda
-     * multiset terhadap snapshot sebelum kirim; semua
-     * paragraf respons baru yang berurutan digabung
-     * (Gemini dll memecah balasan per paragraf) — persis
-     * newReply iOS. Baris status ("Memeriksa percakapan…"
-     * dll) sudah disaring di __mgRows. */
-    fun newReply(before: List<String>,
-                 after: List<String>): String? {
-        val pool = before.toMutableList()
-        val fresh = mutableListOf<String>()
-        for (row in after) {
-            if (!pool.remove(row)) fresh.add(row)
-        }
-        val probe = "[Muse Group"
-        val sentIdx = fresh.indexOfFirst { probe in it }
-        if (sentIdx < 0) {
-            // Cadangan: baris baru terakhir yang bukan
-            // potongan pesan terkirim. Tetap deduplikasi:
-            // satu baris panen bisa memuat blok dobel.
-            return fresh.lastOrNull {
-                it.length > 1 && probe !in it }
-                ?.let { dedupeReply(it) }
-        }
-        val candidates = fresh.drop(sentIdx + 1).filter {
-            it.length > 1 && probe !in it }
-        return candidates.takeIf { it.isNotEmpty() }
-            ?.joinToString("\n\n")?.let { dedupeReply(it) }
-    }
-
-    /** DOM sebagian layanan memuat balasan yang sama dua
-     * kali (node bersarang sama panjang lolos saring
-     * superset __mgRows). Polanya tidak selalu paruh ==
-     * paruh: bisa ada baris pembuka/status di antara dua
-     * salinan, atau pembuka ikut dobel sebelum isi dobel
-     * (kasus @Akademik). Runtuhkan salinan kedua dari
-     * blok paragraf ternormalisasi yang sama dan
-     * berdekatan (jeda maks 3 paragraf); pengulangan jauh
-     * dan paragraf pendek yang sah tidak disentuh —
-     * persis dedupeReply iOS. */
+    fun mentions(text: String, name: String): Boolean =
+        Regex("@" + Regex.escape(name.lowercase()) +
     fun dedupeReply(text: String): String {
         fun norm(s: String): String = s
             .replace('“', '"').replace('”', '"')
@@ -477,6 +414,71 @@ fun MuseGroupApp() {
         }
         return parts.joinToString("\n\n")
     }
+    fun targets(text: String): List<Actor> {
+        val topic = currentTopic()
+        // Agent mati tidak dibangunkan @all/@semua/@nama,
+        // termasuk sebagai peserta diskusi (persis iOS).
+        val alive = actors.filter { it.enabled }
+        val pool = if (topic != null && topic.participantIds.isNotEmpty())
+            alive.filter { it.id in topic.participantIds } else alive
+        val lower = " " + text.lowercase() + " "
+        if (mentions(lower, "all") ||
+            mentions(lower, "semua")) {
+            val withAgents = pool.filter { it.kind == "agent" }
+                .map { it.accountId }.toSet()
+            return pool.filter {
+                it.kind == "agent" || it.accountId !in withAgents }
+        }
+        val hit = pool.filter { mentions(lower, it.name) }
+        return hit.ifEmpty { targets("@all") }
+    }
+    suspend fun rows(view: WebView): List<String> {
+        val raw = view.js(
+            "JSON.stringify(window.__mgRows ? window.__mgRows() : [])")
+        return runCatching {
+            val array = JSONArray(raw)
+            List(array.length()) { array.optString(it) }
+        }.getOrDefault(emptyList())
+    }
+    /** Baris baru beda
+     * multiset terhadap snapshot sebelum kirim; semua
+     * paragraf respons baru yang berurutan digabung
+     * (Gemini dll memecah balasan per paragraf) — persis
+     * newReply iOS. Baris status ("Memeriksa percakapan…"
+     * dll) sudah disaring di __mgRows. */
+    fun newReply(before: List<String>,
+                 after: List<String>): String? {
+        val pool = before.toMutableList()
+        val fresh = mutableListOf<String>()
+        for (row in after) {
+            if (!pool.remove(row)) fresh.add(row)
+        }
+        val probe = "[Muse Group"
+        val sentIdx = fresh.indexOfFirst { probe in it }
+        if (sentIdx < 0) {
+            // Cadangan: baris baru terakhir yang bukan
+            // potongan pesan terkirim. Tetap deduplikasi:
+            // satu baris panen bisa memuat blok dobel.
+            return fresh.lastOrNull {
+                it.length > 1 && probe !in it }
+                ?.let { dedupeReply(it) }
+        }
+        val candidates = fresh.drop(sentIdx + 1).filter {
+            it.length > 1 && probe !in it }
+        return candidates.takeIf { it.isNotEmpty() }
+            ?.joinToString("\n\n")?.let { dedupeReply(it) }
+    }
+
+    /** DOM sebagian layanan memuat balasan yang sama dua
+     * kali (node bersarang sama panjang lolos saring
+     * superset __mgRows). Polanya tidak selalu paruh ==
+     * paruh: bisa ada baris pembuka/status di antara dua
+     * salinan, atau pembuka ikut dobel sebelum isi dobel
+     * (kasus @Akademik). Runtuhkan salinan kedua dari
+     * blok paragraf ternormalisasi yang sama dan
+     * berdekatan (jeda maks 3 paragraf); pengulangan jauh
+     * dan paragraf pendek yang sah tidak disentuh —
+     * persis dedupeReply iOS. */
 
     /** Aktor format OpenAI: POST {base}/chat/completions
      * dengan Bearer API key aktor ini. Error hanya menyebut
@@ -643,8 +645,6 @@ fun MuseGroupApp() {
             "timeout panen, cek jendela aktor]"
     }
     // @nama hanya bila batas kata (persis iOS).
-    fun mentions(text: String, name: String): Boolean =
-        Regex("@" + Regex.escape(name.lowercase()) +
             "(?![a-z0-9])").containsMatchIn(text.lowercase())
 
     suspend fun deliver(actor: Actor, from: String, text: String,

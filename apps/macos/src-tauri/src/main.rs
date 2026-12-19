@@ -356,7 +356,7 @@ fn new_reply(before: &[String], after: &[String])
                     && !r.contains(probe))
                 .map(|r| r.as_str())
                 .collect();
-            if candidates.isEmpty() {
+            if candidates.is_empty() {
                 None
             } else {
                 Some(dedupe_reply(&candidates.join("\n\n")))
