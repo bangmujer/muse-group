@@ -978,7 +978,7 @@ struct AccountDetailView: View {
                             }
                         }
                     }
-                    Text("Muse Group versi 1.0.81")
+                    Text("Muse Group versi 1.0.82")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                     Button {
