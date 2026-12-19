@@ -439,7 +439,7 @@ final class GroupStore: ObservableObject {
                 if cleared { save() }
             }
             avatarSyncTick += 1
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
         }
     }
 
