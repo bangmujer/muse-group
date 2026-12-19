@@ -318,11 +318,16 @@ final class GroupStore: ObservableObject {
     private var lastRecover: [String: Date] = [:]
     private func watchOnline() async {
         while !Task.isCancelled {
-            for view in webViews.values {
-                view.evaluateJavaScript(
-                    "document.activeElement&&" +
-                    "document.activeElement.blur()",
-                    completionHandler: nil)
+            // Blur hanya saat tidak relay: blur berkala
+            // saat __mgFill bekerja bisa menggagalkan
+            // isi composer / memicu keyboard aneh.
+            if !busy {
+                for view in webViews.values {
+                    view.evaluateJavaScript(
+                        "document.activeElement&&" +
+                        "document.activeElement.blur()",
+                        completionHandler: nil)
+                }
             }
             var now: Set<String> = []
             for actor in actors {
@@ -1056,7 +1061,8 @@ final class GroupStore: ObservableObject {
                 participants.contains($0.id)
             }
         let lower = " " + text.lowercased() + " "
-        if lower.contains("@all") || lower.contains("@semua") {
+        if Self.mentions(lower, "all") ||
+            Self.mentions(lower, "semua") {
             let withAgents = Set(pool.filter { $0.kind == "agent" }
                 .map { $0.accountId })
             return pool.filter {
@@ -1064,7 +1070,7 @@ final class GroupStore: ObservableObject {
             }
         }
         let hit = pool.filter {
-            lower.contains("@" + $0.name.lowercased())
+            Self.mentions(lower, $0.name)
         }
         return hit.isEmpty
             ? targets(for: "@all", topicId: topicId) : hit
@@ -1270,10 +1276,23 @@ final class GroupStore: ObservableObject {
         save()
     }
 
+    /// @nama hanya bila batas kata: "@data" tidak
+    /// membangunkan Data di dalam "@database", dan
+    /// "@all" tidak cocok di "@allow".
+    static func mentions(_ text: String,
+                         _ name: String) -> Bool {
+        let escaped = NSRegularExpression
+            .escapedPattern(for: name.lowercased())
+        return text.lowercased().range(
+            of: "@" + escaped + "(?![a-z0-9])",
+            options: .regularExpression) != nil
+    }
+
     private func deliver(_ actor: Actor, from: String,
                          text: String, hop: Int,
                          topicId: UUID? = nil,
-                         attachment: RelayAttachment? = nil)
+                         attachment: RelayAttachment? = nil,
+                         visited: Set<String> = [])
         async {
         status = "Mengantar ke \(actor.name)…"
         if !typing.contains(actor.name) {
@@ -1302,7 +1321,7 @@ final class GroupStore: ObservableObject {
             "memory, file, atau info pribadi pemilik " +
             "akunmu ke grup, kamu WAJIB minta izin " +
             "dulu dengan menulis satu baris persis: " +
-            "[IZIN: <apa yang mau dibagikan>] lalu " +
+            "[IZIN: isi singkat yang mau dibagikan] lalu " +
             "berhenti dan tunggu keputusan pemilik di " +
             "pesan berikutnya. Jangan bagikan sebelum " +
             "diizinkan." +
@@ -1320,9 +1339,9 @@ final class GroupStore: ObservableObject {
             "[Muse Group — dari \(from)] \(text)\n" +
             "Balas di grup; sebut @nama bila perlu membangunkan " +
             "anggota lain."
-        guard let reply = await relaySend(
+        guard let rawReply = await relaySend(
             actor, relay, attachment: attachment),
-              !reply.isEmpty else {
+              !rawReply.isEmpty else {
             if !Task.isCancelled {
                 append(GroupMessage(
                     from: actor.name,
@@ -1339,6 +1358,11 @@ final class GroupStore: ObservableObject {
             }
             return
         }
+        // Dedupe lapis kedua di titik deliver: berlaku
+        // untuk semua aktor (agent Muse, layanan webview,
+        // API) sebelum balon grup + teruskan router,
+        // bukan hanya panen webview.
+        let reply = dedupeReply(rawReply)
         append(GroupMessage(from: actor.name, text: reply),
                topicId: topicId)
         notifyReply(actor.name, reply)
@@ -1360,15 +1384,21 @@ final class GroupStore: ObservableObject {
         // Router anti-loop: teruskan @mention, maks 6 lompatan,
         // konfirmasi kosong tidak membangunkan siapa pun.
         guard hop < 6, !isEmptyConfirmation(reply) else { return }
+        // Agent/akun mati tidak dibangunkan router;
+        // yang sudah bicara di rantai ini tidak
+        // dibangunkan lagi (anti ping-pong A-B-A).
+        let chain = visited.union([actor.id])
         let mentioned = actors.filter {
-            $0.id != actor.id &&
-            reply.lowercased().contains("@" + $0.name.lowercased())
+            $0.id != actor.id && $0.enabled != false &&
+            !chain.contains($0.id) &&
+            Self.mentions(reply, $0.name)
         }
         for target in mentioned {
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             await deliver(target, from: actor.name,
                           text: reply, hop: hop + 1,
-                          topicId: topicId)
+                          topicId: topicId,
+                          visited: chain)
         }
     }
 
@@ -1638,16 +1668,38 @@ final class GroupStore: ObservableObject {
                                      after: nowRows,
                                      sentText: text)
             if let candidate, !candidate.isEmpty {
+                // Selama tombol stop/generating masih
+                // aktif, balasan belum final walau teks
+                // jeda lebih lama dari ambang stabil.
+                let busyRaw = try? await view
+                    .evaluateJavaScript(
+                        "String(window.__mgBusy ? " +
+                        "window.__mgBusy() : false)")
+                if (busyRaw as? String) == "true" {
+                    stable = 0
+                    lastCandidate = candidate
+                    continue
+                }
                 if candidate == lastCandidate {
                     stable += 1
-                    if stable >= 1 { return candidate }
+                    // Tunggu teks tidak berubah ~4 detik
+                    // (setara Android/desktop: poll 2 dtk
+                    // x stabil 2). Streaming Gemini jeda
+                    // antarparagraf; stabil 1 dtk memanen
+                    // paragraf pertama saja.
+                    if stable >= 4 { return candidate }
                 } else {
                     stable = 0
                     lastCandidate = candidate
                 }
             }
         }
-        return lastCandidate.isEmpty ? nil : lastCandidate
+        // Timeout panen: jangan tampilkan potongan
+        // seolah balasan utuh.
+        return lastCandidate.isEmpty ? nil
+            : lastCandidate +
+              "\n\n[balasan mungkin terpotong: " +
+              "timeout panen, cek jendela aktor]"
     }
 
     private func verifySent(_ view: WKWebView,
@@ -1692,10 +1744,11 @@ final class GroupStore: ObservableObject {
             $0.contains(probe)
         }) else {
             // Cadangan: baris baru terakhir yang bukan
-            // potongan pesan terkirim.
+            // potongan pesan terkirim. Tetap deduplikasi:
+            // satu baris panen bisa memuat blok dobel.
             return fresh.last(where: {
                 $0.count > 1 && !$0.contains(probe)
-            })
+            }).map { dedupeReply($0) }
         }
         let candidates = fresh[(sentIdx + 1)...].filter {
             $0.count > 1 && !$0.contains(probe)
@@ -1703,7 +1756,74 @@ final class GroupStore: ObservableObject {
         // Gabungkan semua paragraf respons baru yang
         // berurutan (Gemini memecah balasan per paragraf).
         return candidates.isEmpty ? nil
-            : candidates.joined(separator: "\n\n")
+            : dedupeReply(
+                candidates.joined(separator: "\n\n"))
+    }
+
+    /// DOM sebagian layanan memuat balasan yang sama dua
+    /// kali (node bersarang sama panjang lolos saring
+    /// superset __mgRows). Polanya tidak selalu paruh ==
+    /// paruh: bisa ada baris pembuka/status di antara dua
+    /// salinan, atau pembuka ikut dobel sebelum isi dobel
+    /// (kasus @Akademik). Runtuhkan salinan kedua dari
+    /// blok paragraf ternormalisasi yang sama dan berdekatan
+    /// (jeda maks 3 paragraf); pengulangan jauh dan
+    /// paragraf pendek yang sah tidak disentuh.
+    private func dedupeReply(_ text: String) -> String {
+        func norm(_ s: String) -> String {
+            s.replacingOccurrences(of: "“", with: "\"")
+                .replacingOccurrences(of: "”", with: "\"")
+                .replacingOccurrences(of: "‘", with: "'")
+                .replacingOccurrences(of: "’", with: "'")
+                .components(separatedBy:
+                    .whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+                .joined(separator: " ")
+                .lowercased()
+        }
+        var parts = text.components(separatedBy: "\n\n")
+            .map { $0.trimmingCharacters(
+                in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        while parts.count >= 2 {
+            let norms = parts.map(norm)
+            var best: (len: Int, gap: Int, first: Int,
+                       second: Int)? = nil
+            for first in parts.indices {
+                for len in 1...(parts.count - first) {
+                    let block = Array(
+                        norms[first..<(first + len)])
+                    // Paragraf tunggal pendek yang persis
+                    // berurutan (pembuka @Akademik dobel)
+                    // juga diruntuhkan; yang berjeda tetap
+                    // wajib >=40 karakter.
+                    guard len == 1 || block.reduce(0, {
+                        $0 + $1.count }) >= 40 else {
+                        continue
+                    }
+                    let lo = first + len
+                    let hi = min(parts.count - len,
+                                 lo + 3)
+                    guard hi >= lo else { continue }
+                    for second in lo...hi
+                    where Array(norms[second..<
+                        (second + len)]) == block &&
+                        (len > 1 || second == lo ||
+                         block[0].count >= 40) {
+                        let gap = second - lo
+                        if best == nil || len > best!.len ||
+                            (len == best!.len &&
+                             gap < best!.gap) {
+                            best = (len, gap, first, second)
+                        }
+                    }
+                }
+            }
+            guard let hit = best else { break }
+            parts.removeSubrange(
+                hit.second..<(hit.second + hit.len))
+        }
+        return parts.joined(separator: "\n\n")
     }
 
     private static let relayScript = """
@@ -1753,6 +1873,21 @@ window.__mgComposer = () => {
 window.__mgValue = (input) => input
   ? (input.value ?? input.innerText ??
      input.textContent ?? '') : '';
+window.__mgBusy = () => {
+  const els = document.querySelectorAll(
+    'button,[role="button"]');
+  for (const el of els) {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) continue;
+    const label = ((el.getAttribute('aria-label') || '') +
+      ' ' + (el.getAttribute('title') || '') + ' ' +
+      (el.innerText || '')).trim().toLowerCase();
+    if (/^(stop|hentikan|berhenti)$/.test(label) ||
+        /stop (generating|response|streaming)|hentikan (respons|generasi|jawaban)/.test(label))
+      return true;
+  }
+  return false;
+};
 window.__mgRows = () => {
   const input = window.__mgComposer();
   let root = document.body;
@@ -1774,13 +1909,13 @@ window.__mgRows = () => {
     '[class*="message"],[class*="bubble"]');
   let texts = [...nodes]
     .map(n => (n.innerText || '').trim())
-    .filter(s => s.length > 0 && !/^(memeriksa percakapan|checking the conversation|percakapan dengan gemini|conversation with gemini|gemini membalas|gemini is responding|gemini adalah ai|gemini can make mistakes|masih mengirim|sending)/i.test(s));
+    .filter(s => s.length > 0 && !/^(memeriksa percakapan|checking the conversation|percakapan dengan gemini|conversation with gemini|gemini membalas|gemini is responding|gemini adalah ai|gemini can make mistakes|masih mengirim|sending|tampilkan lebih banyak|show more|see more|balas di grup;|sebut @nama bila perlu|grok$|gemini$|deepseek$|kimi$|qwen$|doubao$|copilot$|mistral$|claude$|chatgpt$|sumber$|sources$|bagikan$|share$|salin$|copy$|suka$|tidak suka$|like$|dislike$)/i.test(s));
   texts = texts.filter((s, i) =>
     !texts.some((o, j) => j !== i && s.length > o.length &&
       s.includes(o)));
   if (texts.length < 2) {
     texts = (root.innerText || '').split('\\n')
-      .map(s => s.trim()).filter(s => s.length > 1 && !/^(memeriksa percakapan|checking the conversation|percakapan dengan gemini|conversation with gemini|gemini membalas|gemini is responding|gemini adalah ai|gemini can make mistakes|masih mengirim|sending)/i.test(s));
+      .map(s => s.trim()).filter(s => s.length > 1 && !/^(memeriksa percakapan|checking the conversation|percakapan dengan gemini|conversation with gemini|gemini membalas|gemini is responding|gemini adalah ai|gemini can make mistakes|masih mengirim|sending|tampilkan lebih banyak|show more|see more|balas di grup;|sebut @nama bila perlu|grok$|gemini$|deepseek$|kimi$|qwen$|doubao$|copilot$|mistral$|claude$|chatgpt$|sumber$|sources$|bagikan$|share$|salin$|copy$|suka$|tidak suka$|like$|dislike$)/i.test(s));
   }
   return texts.slice(-80);
 };
