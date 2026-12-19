@@ -146,6 +146,7 @@ function docsText(a){let out="";
 function avatar(a){if(!a)return"";return a.photo?'<img class="avatar" src="'+a.photo+'">':'<span class="avatar" style="display:inline-flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#6366f1,#06b6d4);color:#fff;font-weight:700">'+esc(a.name[0])+"</span>"}
 function currentMessages(){return topicId?(topics.find(t=>t.id===topicId)?.messages||[]):messages}
 function append(m){if(topicId){const t=topics.find(x=>x.id===topicId);if(t)t.messages.push(m)}else messages.push(m);save();render()}
+const mentions=(text,name)=>new RegExp("@"+name.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g,"\\$&")+"(?![a-z0-9])").test(text.toLowerCase());
 function targets(text){const topic=topics.find(t=>t.id===topicId);
  const participants=topic?.participantIds||[];
  const alive=actors.filter(a=>a.enabled!==false);
@@ -153,7 +154,7 @@ function targets(text){const topic=topics.find(t=>t.id===topicId);
  const lower=" "+text.toLowerCase()+" ";
  if(/@(all|semua)\b/.test(lower)){const w=new Set(pool.filter(a=>a.kind==="agent").map(a=>a.accountId));
   return pool.filter(a=>a.kind==="agent"||!w.has(a.accountId))}
- const hit=pool.filter(a=>lower.includes("@"+a.name.toLowerCase()));
+ const hit=pool.filter(a=>mentions(lower,a.name));
  return hit.length?hit:targets("@all")}
 const emptyConf=t=>{const ok=new Set(["siap","oke","ok","hadir","aman","masuk","diterima","baik","beres","noted","mantap","iya","ya"]);
  const w=t.toLowerCase().replace(/@[^\s]+/g," ").split(/[^a-z]+/).filter(Boolean);
@@ -182,7 +183,47 @@ async function openAIReply(actor,text){
   Array.isArray(content)?content.map(c=>c?.text||"").filter(Boolean).join("\n"):"";
  if(!reply)throw new Error("API tidak menjawab");
  return reply}
-async function deliver(actor,from,text,hop,attach){
+// Dedupe lapis kedua di titik deliver (persis dedupeReply
+// iOS/Android/Rust): runtuhkan salinan kedua blok paragraf
+// ternormalisasi yang sama dan berdekatan (jeda maks 3,
+// total >=40 karakter). Berlaku semua aktor: agent Muse,
+// layanan webview, API — sebelum balon grup + router.
+function dedupeReply(text){
+ const norm=s=>s.replace(/[\u201c\u201d]/g,'"')
+  .replace(/[\u2018\u2019]/g,"'")
+  .split(/\s+/).filter(Boolean).join(" ").toLowerCase();
+ let rawParts=text.split("\n\n").map(s=>s.trim()).filter(Boolean);
+ // Buang gema prompt relay (kasus Grok), persis iOS.
+ const markers=["job kamu:","aturan kerja:",
+  "aturan izin berbagi:","jawab hanya sebagai ",
+  "[muse group \u2014 dari","[muse group - dari",
+  "balas di grup; sebut @nama"];
+ let parts=rawParts.filter((part,idx)=>{
+  const n=norm(part);
+  if(n==="anda"||n==="you")
+   return !(rawParts[idx+1]&&
+    norm(rawParts[idx+1]).startsWith("kamu adalah "));
+  if(n.startsWith("kamu adalah ")&&
+   n.includes("di grup muse group"))return false;
+  return !markers.some(m=>n.startsWith(m));});
+ while(parts.length>=2){
+  const norms=parts.map(norm);let best=null;
+  for(let first=0;first<parts.length;first++)
+   for(let len=1;len<=parts.length-first;len++){
+    const block=norms.slice(first,first+len);
+    if(len>1&&block.reduce((a,b)=>a+b.length,0)<40)continue;
+    const lo=first+len,hi=Math.min(parts.length-len,lo+3);
+    for(let second=lo;second<=hi;second++){
+     if(norms.slice(second,second+len).join("\u0001")
+        !==block.join("\u0001"))continue;
+     if(len===1&&second!==lo&&block[0].length<40)continue;
+     const gap=second-lo;
+     if(!best||len>best.len||(len===best.len&&gap<best.gap))
+      best={len,gap,second};}}
+  if(!best)break;
+  parts.splice(best.second,best.len);}
+ return parts.join("\n\n")}
+async function deliver(actor,from,text,hop,attach,visited=new Set()){
  $("status").textContent="Mengantar ke "+actor.name+"…";
  const isApi=serviceOf(actor)==="openai";
  const parked=parkedOk(actor);
@@ -203,15 +244,16 @@ async function deliver(actor,from,text,hop,attach){
   text:relayText,
   parkedUrl:parked,service:serviceOf(actor),attachment:attach||null});}
  catch(e){append({from:actor.name,text:"⚠️ Tidak ada balasan ("+(e?.message||e)+"). Buka tab Kru → @"+actor.name+(isApi?", atur base URL/API key/model lewat Atur API, lalu kirim lagi.":", pastikan login dan parkir side chat, lalu kirim lagi."),at:Date.now()});return}
- if(!reply)return;
+ reply=dedupeReply(reply);if(!reply)return;
  append({from:actor.name,text:reply,at:Date.now()});
  if(window.Notification&&Notification.permission==="granted")new Notification("Muse Group · @"+actor.name,{body:reply.slice(0,160)});
  const ask=reply.match(/\[IZIN:\s*([^\]]+)\]/);
  if(ask){const req={id:Date.now()+"-"+Math.random(),actorId:actor.id,actorName:actor.name,what:ask[1].trim(),topicId,decision:null};
   permits.push(req);append({from:actor.name,text:"Minta izin membagikan ke grup: "+req.what,at:Date.now(),permissionId:req.id});save();return}
  if(hop>=6||emptyConf(reply))return;
- for(const t of actors.filter(a=>a.id!==actor.id&&a.enabled!==false&&reply.toLowerCase().includes("@"+a.name.toLowerCase()))){
-  await new Promise(r=>setTimeout(r,1500));await deliver(t,actor.name,reply,hop+1,null)}
+ const chain=new Set(visited);chain.add(actor.id);
+ for(const t of actors.filter(a=>a.id!==actor.id&&a.enabled!==false&&!chain.has(a.id)&&mentions(reply,a.name))){
+  await new Promise(r=>setTimeout(r,1500));await deliver(t,actor.name,reply,hop+1,null,chain)}
 }
 async function sendText(text,attach){
  if(busy||(!text&&!attach))return;busy=true;
@@ -371,8 +413,8 @@ function actorButtons(a){
  '<button data-park="'+a.id+'">Parkir di chat ini</button>'+
  '<button data-fix="'+a.id+'">Perbaiki / Kalibrasi</button>')+
  '<button data-job="'+a.id+'">Atur job</button>'+
- (a.kind==="agent"?'<label class="chip"><input type="checkbox" data-enabled="'+a.id+'" '+(a.enabled!==false?"checked":"")+'> Hidup</label>'+
- '<button data-docs="'+a.id+'">Dokumen'+((a.skillMD||a.taskMD||a.agentsMD)?" ✓":"")+"</button>":"")+
+ '<label class="chip"><input type="checkbox" data-enabled="'+a.id+'" '+(a.enabled!==false?"checked":"")+'> Hidup</label>'+
+ (a.kind==="agent"?'<button data-docs="'+a.id+'">Dokumen'+((a.skillMD||a.taskMD||a.agentsMD)?" ✓":"")+"</button>":"")+
  (a.kind==="agent"?'<label class="chip">Foto <input type="file" accept="image/*" data-photo="'+a.id+'" hidden></label>':
   (isApi?"<small>API key tersimpan di perangkat ini</small>":"<small>Foto mengikuti akun layanannya (atur di jendela akun)</small>"))+"</div>"}
 function bindActorButtons(){

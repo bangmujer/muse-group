@@ -350,13 +350,14 @@ fun MuseGroupApp() {
         val pool = if (topic != null && topic.participantIds.isNotEmpty())
             alive.filter { it.id in topic.participantIds } else alive
         val lower = " " + text.lowercase() + " "
-        if ("@all" in lower || "@semua" in lower) {
+        if (mentions(lower, "all") ||
+            mentions(lower, "semua")) {
             val withAgents = pool.filter { it.kind == "agent" }
                 .map { it.accountId }.toSet()
             return pool.filter {
                 it.kind == "agent" || it.accountId !in withAgents }
         }
-        val hit = pool.filter { "@" + it.name.lowercase() in lower }
+        val hit = pool.filter { mentions(lower, it.name) }
         return hit.ifEmpty { targets("@all") }
     }
     suspend fun rows(view: WebView): List<String> {
@@ -384,14 +385,97 @@ fun MuseGroupApp() {
         val sentIdx = fresh.indexOfFirst { probe in it }
         if (sentIdx < 0) {
             // Cadangan: baris baru terakhir yang bukan
-            // potongan pesan terkirim.
+            // potongan pesan terkirim. Tetap deduplikasi:
+            // satu baris panen bisa memuat blok dobel.
             return fresh.lastOrNull {
                 it.length > 1 && probe !in it }
+                ?.let { dedupeReply(it) }
         }
         val candidates = fresh.drop(sentIdx + 1).filter {
             it.length > 1 && probe !in it }
         return candidates.takeIf { it.isNotEmpty() }
-            ?.joinToString("\n\n")
+            ?.joinToString("\n\n")?.let { dedupeReply(it) }
+    }
+
+    /** DOM sebagian layanan memuat balasan yang sama dua
+     * kali (node bersarang sama panjang lolos saring
+     * superset __mgRows). Polanya tidak selalu paruh ==
+     * paruh: bisa ada baris pembuka/status di antara dua
+     * salinan, atau pembuka ikut dobel sebelum isi dobel
+     * (kasus @Akademik). Runtuhkan salinan kedua dari
+     * blok paragraf ternormalisasi yang sama dan
+     * berdekatan (jeda maks 3 paragraf); pengulangan jauh
+     * dan paragraf pendek yang sah tidak disentuh —
+     * persis dedupeReply iOS. */
+    fun dedupeReply(text: String): String {
+        fun norm(s: String): String = s
+            .replace('“', '"').replace('”', '"')
+            .replace('‘', '\'').replace('’', '\'')
+            .split(Regex("\\s+"))
+            .filter { it.isNotEmpty() }
+            .joinToString(" ").lowercase()
+        val rawParts = text.split("\n\n")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        // Buang gema prompt relay (kasus Grok), persis iOS.
+        val markers = listOf("job kamu:", "aturan kerja:",
+            "aturan izin berbagi:", "jawab hanya sebagai ",
+            "[muse group — dari", "[muse group - dari",
+            "balas di grup; sebut @nama")
+        val parts = rawParts.filterIndexed { idx, part ->
+            val n = norm(part)
+            when {
+                n == "anda" || n == "you" ->
+                    !(rawParts.getOrNull(idx + 1)
+                        ?.let { norm(it) }
+                        ?.startsWith("kamu adalah ") == true)
+                n.startsWith("kamu adalah ") &&
+                    n.contains("di grup muse group") -> false
+                else -> markers.none { n.startsWith(it) }
+            }
+        }.toMutableList()
+        while (parts.size >= 2) {
+            val norms = parts.map { norm(it) }
+            var bestLen = 0
+            var bestGap = Int.MAX_VALUE
+            var bestSecond = -1
+            for (first in parts.indices) {
+                for (len in 1..(parts.size - first)) {
+                    val block = norms.subList(
+                        first, first + len)
+                    // Paragraf tunggal pendek persis
+                    // berurutan (pembuka @Akademik dobel)
+                    // juga diruntuhkan; berjeda wajib >=40.
+                    if (len > 1 &&
+                        block.sumOf { it.length } < 40) {
+                        continue
+                    }
+                    val lo = first + len
+                    val hi = minOf(parts.size - len,
+                                   lo + 3)
+                    if (hi < lo) continue
+                    for (second in lo..hi) {
+                        if (norms.subList(second,
+                                second + len) != block ||
+                            (len == 1 && second != lo &&
+                             block[0].length < 40)) {
+                            continue
+                        }
+                        val gap = second - lo
+                        if (len > bestLen ||
+                            (len == bestLen &&
+                             gap < bestGap)) {
+                            bestLen = len
+                            bestGap = gap
+                            bestSecond = second
+                        }
+                    }
+                }
+            }
+            if (bestSecond < 0) break
+            repeat(bestLen) { parts.removeAt(bestSecond) }
+        }
+        return parts.joinToString("\n\n")
     }
 
     /** Aktor format OpenAI: POST {base}/chat/completions
@@ -543,15 +627,29 @@ fun MuseGroupApp() {
             delay(2000)
             val candidate = newReply(before, rows(view))
                 ?: continue
+            // Selama tombol stop/generating masih aktif,
+            // balasan belum final walau teks jeda lebih
+            // lama dari ambang stabil (persis iOS).
+            val busyNow = view.js(
+                "String(window.__mgBusy ? " +
+                "window.__mgBusy() : false)") == "true"
+            if (busyNow) { stable = 0; last = candidate; continue }
             if (candidate == last) {
                 if (++stable >= 2) return last
             } else { stable = 0; last = candidate }
         }
         if (last.isEmpty()) throw Exception("balasan tidak terpanen")
-        return last
+        return last + "\n\n[balasan mungkin terpotong: " +
+            "timeout panen, cek jendela aktor]"
     }
+    // @nama hanya bila batas kata (persis iOS).
+    fun mentions(text: String, name: String): Boolean =
+        Regex("@" + Regex.escape(name.lowercase()) +
+            "(?![a-z0-9])").containsMatchIn(text.lowercase())
+
     suspend fun deliver(actor: Actor, from: String, text: String,
-                        hop: Int, attach: Attachment?) {
+                        hop: Int, attach: Attachment?,
+                        visited: Set<String> = emptySet()) {
         status = "Mengantar ke ${actor.name}…"
         val roster = actors.filter { it.id != actor.id }
             .joinToString(", ") { "@${it.name} (${it.role})" }
@@ -576,14 +674,19 @@ fun MuseGroupApp() {
             (if (topic != null) "[Diskusi: ${topic.title}]\n" else "") +
             "[Muse Group — dari $from] $text\n" +
             "Balas di grup; sebut @nama bila perlu."
-        val reply = runCatching { relaySend(actor, relay, attach) }
+        // Dedupe lapis kedua di titik deliver: berlaku
+        // untuk semua aktor (agent Muse, layanan webview,
+        // API) sebelum balon grup + teruskan router,
+        // bukan hanya panen webview.
+        val reply = dedupeReply(
+            runCatching { relaySend(actor, relay, attach) }
             .getOrElse { error ->
                 append(GroupMessage(actor.name,
                     "⚠️ Tidak ada balasan (${error.message}). " +
                     "Buka tab Kru → @${actor.name}, pastikan login " +
                     "dan parkir side chat, lalu kirim lagi."))
                 return
-            }
+            })
         if (reply.isEmpty()) return
         append(GroupMessage(actor.name, reply))
         notifyReply(context, actor.name, reply)
@@ -607,12 +710,14 @@ fun MuseGroupApp() {
             .split(Regex("[^\\p{L}]+")).filter { it.isNotEmpty() }
         if (hop >= 6 || (words.size in 1..4 &&
                 words.all { it in okWords })) return
+        val chain = visited + actor.id
         actors.filter {
             it.id != actor.id && it.enabled &&
-            "@" + it.name.lowercase() in reply.lowercase()
+            it.id !in chain && mentions(reply, it.name)
         }.forEach { target ->
             delay(1500)
-            deliver(target, actor.name, reply, hop + 1, null)
+            deliver(target, actor.name, reply, hop + 1,
+                null, chain)
         }
     }
     fun sendText(text: String, attach: Attachment?) {
@@ -1038,7 +1143,13 @@ fun MuseGroupApp() {
                                         Arrangement.spacedBy(8.dp)) {
                                     ActorRow(account, agents.size,
                                         agents.count {
-                                            it.parkedUrl != null })
+                                            it.parkedUrl != null },
+                                        onEnabled = { on ->
+                                            account.enabled = on
+                                            actors =
+                                                actors.toList()
+                                            save()
+                                        })
                                     ActorButtons(account,
                                         onOpen = { selected = account },
                                         onPark = {
@@ -2274,6 +2385,21 @@ window.__mgComposer = () => {
 window.__mgValue = (input) => input
   ? (input.value ?? input.innerText ??
      input.textContent ?? '') : '';
+window.__mgBusy = () => {
+  const els = document.querySelectorAll(
+    'button,[role="button"]');
+  for (const el of els) {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) continue;
+    const label = ((el.getAttribute('aria-label') || '') +
+      ' ' + (el.getAttribute('title') || '') + ' ' +
+      (el.innerText || '')).trim().toLowerCase();
+    if (/^(stop|hentikan|berhenti)$/.test(label) ||
+        /stop (generating|response|streaming)|hentikan (respons|generasi|jawaban)/.test(label))
+      return true;
+  }
+  return false;
+};
 window.__mgRows = () => {
   const input = window.__mgComposer();
   let root = document.body;
@@ -2295,13 +2421,13 @@ window.__mgRows = () => {
     '[class*="message"],[class*="bubble"]');
   let texts = [...nodes]
     .map(n => (n.innerText || '').trim())
-    .filter(s => s.length > 0 && !/^(memeriksa percakapan|checking the conversation|percakapan dengan gemini|conversation with gemini|gemini membalas|gemini is responding|gemini adalah ai|gemini can make mistakes|masih mengirim|sending)/i.test(s));
+    .filter(s => s.length > 0 && !/^(memeriksa percakapan|checking the conversation|percakapan dengan gemini|conversation with gemini|gemini membalas|gemini is responding|gemini adalah ai|gemini can make mistakes|masih mengirim|sending|tampilkan lebih banyak|show more|see more|balas di grup;|sebut @nama bila perlu|grok$|gemini$|deepseek$|kimi$|qwen$|doubao$|copilot$|mistral$|claude$|chatgpt$|sumber$|sources$|bagikan$|share$|salin$|copy$|suka$|tidak suka$|like$|dislike$)/i.test(s));
   texts = texts.filter((s, i) =>
     !texts.some((o, j) => j !== i && s.length > o.length &&
       s.includes(o)));
   if (texts.length < 2) {
     texts = (root.innerText || '').split('\n')
-      .map(s => s.trim()).filter(s => s.length > 1 && !/^(memeriksa percakapan|checking the conversation|percakapan dengan gemini|conversation with gemini|gemini membalas|gemini is responding|gemini adalah ai|gemini can make mistakes|masih mengirim|sending)/i.test(s));
+      .map(s => s.trim()).filter(s => s.length > 1 && !/^(memeriksa percakapan|checking the conversation|percakapan dengan gemini|conversation with gemini|gemini membalas|gemini is responding|gemini adalah ai|gemini can make mistakes|masih mengirim|sending|tampilkan lebih banyak|show more|see more|balas di grup;|sebut @nama bila perlu|grok$|gemini$|deepseek$|kimi$|qwen$|doubao$|copilot$|mistral$|claude$|chatgpt$|sumber$|sources$|bagikan$|share$|salin$|copy$|suka$|tidak suka$|like$|dislike$)/i.test(s));
   }
   return texts.slice(-80);
 };

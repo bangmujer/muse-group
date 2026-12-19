@@ -1,12 +1,15 @@
 // Muse Group desktop — Rust + Tauri 2.
-// Tiap akun Muse asli = jendela muse.ai dengan data
-// directory sesi terpisah; agent berbagi folder akunnya.
+// Tiap akun asli = jendela layanannya (muse.ai,
+// gemini.google.com, www.doubao.com, chat.deepseek.com,
+// www.kimi.com, chat.qwen.ai, copilot.microsoft.com,
+// grok.com, chat.mistral.ai) dengan data directory sesi
+// terpisah; agent berbagi folder akunnya.
 // Relay v2 setara iOS: parkir side chat, snapshot baris,
 // isi composer terverifikasi, tombol kirim dulu, panen
 // beda himpunan. Pemilik login sendiri.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Mutex;
 use tauri::{AppHandle, Listener, Manager, WebviewUrl,
             WebviewWindowBuilder};
@@ -69,6 +72,21 @@ window.__mgComposer = () => {
 window.__mgValue = (input) => input
   ? (input.value ?? input.innerText ??
      input.textContent ?? '') : '';
+window.__mgBusy = () => {
+  const els = document.querySelectorAll(
+    'button,[role="button"]');
+  for (const el of els) {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) continue;
+    const label = ((el.getAttribute('aria-label') || '') +
+      ' ' + (el.getAttribute('title') || '') + ' ' +
+      (el.innerText || '')).trim().toLowerCase();
+    if (/^(stop|hentikan|berhenti)$/.test(label) ||
+        /stop (generating|response|streaming)|hentikan (respons|generasi|jawaban)/.test(label))
+      return true;
+  }
+  return false;
+};
 window.__mgRows = () => {
   const input = window.__mgComposer();
   let root = document.body;
@@ -84,17 +102,19 @@ window.__mgRows = () => {
     }
   }
   const nodes = root.querySelectorAll(
-    'article,[data-message-author-role],' +
+    'model-response,.model-response-text,' +
+    'message-content,article,' +
+    '[data-message-author-role],' +
     '[class*="message"],[class*="bubble"]');
   let texts = [...nodes]
     .map(n => (n.innerText || '').trim())
-    .filter(s => s.length > 0);
+    .filter(s => s.length > 0 && !/^(memeriksa percakapan|checking the conversation|percakapan dengan gemini|conversation with gemini|gemini membalas|gemini is responding|gemini adalah ai|gemini can make mistakes|masih mengirim|sending|tampilkan lebih banyak|show more|see more|balas di grup;|sebut @nama bila perlu|grok$|gemini$|deepseek$|kimi$|qwen$|doubao$|copilot$|mistral$|claude$|chatgpt$|sumber$|sources$|bagikan$|share$|salin$|copy$|suka$|tidak suka$|like$|dislike$)/i.test(s));
   texts = texts.filter((s, i) =>
     !texts.some((o, j) => j !== i && s.length > o.length &&
       s.includes(o)));
   if (texts.length < 2) {
     texts = (root.innerText || '').split('\n')
-      .map(s => s.trim()).filter(s => s.length > 1);
+      .map(s => s.trim()).filter(s => s.length > 1 && !/^(memeriksa percakapan|checking the conversation|percakapan dengan gemini|conversation with gemini|gemini membalas|gemini is responding|gemini adalah ai|gemini can make mistakes|masih mengirim|sending|tampilkan lebih banyak|show more|see more|balas di grup;|sebut @nama bila perlu|grok$|gemini$|deepseek$|kimi$|qwen$|doubao$|copilot$|mistral$|claude$|chatgpt$|sumber$|sources$|bagikan$|share$|salin$|copy$|suka$|tidak suka$|like$|dislike$)/i.test(s));
   }
   return texts.slice(-80);
 };
@@ -283,18 +303,171 @@ fn emit_js(actor_id: &str, kind: &str, expr: &str) -> String {
         actor_id, kind, expr)
 }
 
+/// Host webview layanan aktor (persis iOS). "openai"
+/// tidak punya webview (UI menangani lewat API), jadi
+/// tidak pernah sampai sini; selain daftar ini muse.ai
+/// (bawaan, termasuk UI lama tanpa parameter service).
+fn service_host(service: Option<&str>) -> &'static str {
+    match service {
+        Some("gemini") => "gemini.google.com",
+        Some("doubao") => "www.doubao.com",
+        Some("deepseek") => "chat.deepseek.com",
+        Some("kimi") => "www.kimi.com",
+        Some("qwen") => "chat.qwen.ai",
+        Some("copilot") => "copilot.microsoft.com",
+        Some("grok") => "grok.com",
+        Some("mistral") => "chat.mistral.ai",
+        _ => "muse.ai",
+    }
+}
+
+/// Baris baru sesudah pesan terkirim, beda himpunan
+/// multiset terhadap snapshot sebelum kirim; semua
+/// paragraf respons baru yang berurutan digabung
+/// (Gemini dll memecah balasan per paragraf) — persis
+/// newReply iOS. Baris status ("Memeriksa percakapan…"
+/// dll) sudah disaring di __mgRows.
+fn new_reply(before: &[String], after: &[String])
+    -> Option<String> {
+    let mut pool: Vec<&String> = before.iter().collect();
+    let mut fresh: Vec<&String> = Vec::new();
+    for row in after {
+        if let Some(idx) = pool.iter().position(|r| *r == row) {
+            pool.remove(idx);
+        } else {
+            fresh.push(row);
+        }
+    }
+    let probe = "[Muse Group";
+    let sent_idx = fresh.iter()
+        .position(|r| r.contains(probe));
+    match sent_idx {
+        // Cadangan: baris baru terakhir yang bukan
+        // potongan pesan terkirim. Tetap deduplikasi:
+        // satu baris panen bisa memuat blok dobel.
+        None => fresh.iter().rev()
+            .find(|r| r.chars().count() > 1
+                && !r.contains(probe))
+            .map(|r| dedupe_reply(r)),
+        Some(idx) => {
+            let candidates: Vec<&str> = fresh[idx + 1..]
+                .iter()
+                .filter(|r| r.chars().count() > 1
+                    && !r.contains(probe))
+                .map(|r| r.as_str())
+                .collect();
+            if candidates.isEmpty() {
+                None
+            } else {
+                Some(dedupe_reply(&candidates.join("\n\n")))
+            }
+        }
+    }
+}
+
+
+/// DOM sebagian layanan memuat balasan yang sama dua
+/// kali (node bersarang sama panjang lolos saring
+/// superset __mgRows). Polanya tidak selalu paruh ==
+/// paruh: bisa ada baris pembuka/status di antara dua
+/// salinan, atau pembuka ikut dobel sebelum isi dobel
+/// (kasus @Akademik). Runtuhkan salinan kedua dari
+/// blok paragraf ternormalisasi yang sama dan berdekatan
+/// (jeda maks 3 paragraf); pengulangan jauh dan
+/// paragraf pendek yang sah tidak disentuh — persis
+/// dedupeReply iOS.
+fn dedupe_reply(text: &str) -> String {
+    fn norm(s: &str) -> String {
+        s.replace(['“', '”'], "\"")
+            .replace(['‘', '’'], "'")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    }
+    let mut parts: Vec<String> = text
+        .split("\n\n")
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect();
+    while parts.len() >= 2 {
+        let norms: Vec<String> =
+            parts.iter().map(|p| norm(p)).collect();
+        // (panjang blok, jeda, indeks salinan kedua)
+        let mut best: Option<(usize, usize, usize)> =
+            None;
+        for first in 0..parts.len() {
+            for len in 1..=(parts.len() - first) {
+                let block = &norms[first..first + len];
+                // Paragraf tunggal pendek persis
+                // berurutan (pembuka @Akademik dobel)
+                // juga diruntuhkan; berjeda wajib >=40.
+                if len > 1 && block.iter()
+                    .map(|p| p.chars().count())
+                    .sum::<usize>() < 40 {
+                    continue;
+                }
+                let lo = first + len;
+                let hi = (parts.len() - len).min(lo + 3);
+                if hi < lo {
+                    continue;
+                }
+                for second in lo..=hi {
+                    if &norms[second..second + len]
+                        != block
+                        || (len == 1 && second != lo
+                            && block[0].chars().count()
+                                < 40) {
+                        continue;
+                    }
+                    let gap = second - lo;
+                    let better = match best {
+                        None => true,
+                        Some((bl, bg, _)) => {
+                            len > bl ||
+                                (len == bl && gap < bg)
+                        }
+                    };
+                    if better {
+                        best = Some((len, gap, second));
+                    }
+                }
+            }
+        }
+        match best {
+            None => break,
+            Some((len, _, second)) => {
+                let _ = parts
+                    .drain(second..second + len)
+                    .count();
+            }
+        }
+    }
+    parts.join("\n\n")
+}
+
 #[tauri::command]
 async fn open_actor(app: AppHandle, actor_id: String,
                     account_id: String, title: String,
-                    url: Option<String>)
+                    url: Option<String>,
+                    service: Option<String>)
     -> Result<(), String> {
     let label = actor_label(&actor_id);
-    let target = url.clone()
-        .unwrap_or_else(|| "https://muse.ai/".into());
+    // URL awal (parkir/terakhir) hanya diterima bila
+    // host-nya sesuai layanan aktor; selain itu buka
+    // home layanan (gemini.google.com / muse.ai).
+    let host = service_host(service.as_deref());
+    let valid_url = url.filter(|u| {
+        u.parse::<tauri::Url>()
+            .map(|p| p.host_str() == Some(host))
+            .unwrap_or(false)
+    });
+    let target = valid_url.clone()
+        .unwrap_or_else(|| format!("https://{host}/"));
     if let Some(window) = app.get_webview_window(&label) {
         let _ = window.show();
         let _ = window.set_focus();
-        if url.is_some() {
+        if valid_url.is_some() {
             let quoted = serde_json::to_string(&target)
                 .map_err(|e| e.to_string())?;
             let _ = window.eval(format!(
@@ -323,10 +496,11 @@ async fn open_actor(app: AppHandle, actor_id: String,
 
 #[tauri::command]
 async fn actor_url(app: AppHandle, actor_id: String,
-                   account_id: String, title: String)
+                   account_id: String, title: String,
+                   service: Option<String>)
     -> Result<String, String> {
     open_actor(app.clone(), actor_id.clone(), account_id,
-               title, None).await?;
+               title, None, service).await?;
     let window = app.get_webview_window(
         &actor_label(&actor_id))
         .ok_or("jendela aktor tidak ada")?;
@@ -348,17 +522,24 @@ async fn sleep_ms(ms: u64) {
 async fn relay_send(app: AppHandle, actor_id: String,
                     account_id: String, title: String,
                     text: String, parked_url: String,
+                    service: Option<String>,
                     attachment: Option<serde_json::Value>)
     -> Result<String, String> {
     // Gerbang parkir: tidak pernah ke obrolan utama.
     let parsed: tauri::Url = parked_url.parse()
         .map_err(|_| "URL parkir tidak valid".to_string())?;
+    if parsed.host_str()
+        != Some(service_host(service.as_deref())) {
+        return Err(
+            "URL parkir bukan host layanan aktor ini"
+                .into());
+    }
     if parsed.path() == "/" || parsed.path().is_empty() {
         return Err("belum diparkir di side chat".into());
     }
     open_actor(app.clone(), actor_id.clone(),
                account_id.clone(), title.clone(),
-               Some(parked_url.clone())).await?;
+               Some(parked_url.clone()), service).await?;
     let window = app.get_webview_window(
         &actor_label(&actor_id))
         .ok_or("jendela aktor tidak ada")?;
@@ -373,9 +554,8 @@ async fn relay_send(app: AppHandle, actor_id: String,
         "JSON.stringify(window.__mgRows ? \
          window.__mgRows() : [])"));
     sleep_ms(500).await;
-    let before: HashSet<String> = state.rows.lock().unwrap()
-        .get(&actor_id).cloned().unwrap_or_default()
-        .into_iter().collect();
+    let before: Vec<String> = state.rows.lock().unwrap()
+        .get(&actor_id).cloned().unwrap_or_default();
 
     // Isi terverifikasi, muat ulang parkir bila gagal.
     let quoted = serde_json::to_string(&text)
@@ -478,26 +658,41 @@ async fn relay_send(app: AppHandle, actor_id: String,
         sleep_ms(400).await;
         let rows = state.rows.lock().unwrap()
             .get(&actor_id).cloned().unwrap_or_default();
-        let fresh: Vec<&String> = rows.iter()
-            .filter(|r| !before.contains(*r)
-                && !r.contains("[Muse Group"))
-            .collect();
-        if let Some(candidate) = fresh.last() {
-            if *candidate == &last {
+        if let Some(candidate) = new_reply(&before, &rows) {
+            // Selama tombol stop/generating masih
+            // aktif, balasan belum final walau teks
+            // jeda lebih lama dari ambang stabil.
+            state.values.lock().unwrap()
+                .insert(actor_id.clone(), String::new());
+            let _ = window.eval(emit_js(
+                &actor_id, "value",
+                "String(window.__mgBusy ? \
+                 window.__mgBusy() : false)"));
+            sleep_ms(400).await;
+            let busy_now = state.values.lock().unwrap()
+                .get(&actor_id).map(|v| v == "true")
+                .unwrap_or(false);
+            if busy_now {
+                stable = 0;
+                last = candidate;
+                continue;
+            }
+            if candidate == last {
                 stable += 1;
                 if stable >= 2 {
                     return Ok(last);
                 }
             } else {
                 stable = 0;
-                last = (*candidate).clone();
+                last = candidate;
             }
         }
     }
     if last.is_empty() {
         Err("balasan tidak terpanen".into())
     } else {
-        Ok(last)
+        Ok(last + "\n\n[balasan mungkin terpotong: \
+            timeout panen, cek jendela aktor]")
     }
 }
 

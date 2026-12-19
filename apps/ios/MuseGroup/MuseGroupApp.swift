@@ -1785,6 +1785,29 @@ final class GroupStore: ObservableObject {
             .map { $0.trimmingCharacters(
                 in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
+        // Buang gema prompt relay yang ikut terpanen
+        // (kasus Grok: baris "Anda" + persona/JOB/ATURAN
+        // prompt kita muncul di tengah balasan).
+        parts = parts.enumerated().filter { idx, part in
+            let n = norm(part)
+            if n == "anda" || n == "you" {
+                let next = idx + 1 < parts.count
+                    ? norm(parts[idx + 1]) : ""
+                return !next.hasPrefix("kamu adalah ")
+            }
+            if n.hasPrefix("kamu adalah ") &&
+                n.contains("di grup muse group") {
+                return false
+            }
+            let markers = ["job kamu:", "aturan kerja:",
+                "aturan izin berbagi:",
+                "jawab hanya sebagai ",
+                "[muse group — dari",
+                "[muse group - dari",
+                "balas di grup; sebut @nama"]
+            return !markers.contains {
+                n.hasPrefix($0) }
+        }.map { $0.element }
         while parts.count >= 2 {
             let norms = parts.map(norm)
             var best: (len: Int, gap: Int, first: Int,
