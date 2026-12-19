@@ -344,6 +344,7 @@ fun MuseGroupApp() {
     }
     fun mentions(text: String, name: String): Boolean =
         Regex("@" + Regex.escape(name.lowercase()) +
+                "(?![a-z0-9])").containsMatchIn(text.lowercase())
     fun dedupeReply(text: String): String {
         fun norm(s: String): String = s
             .replace('“', '"').replace('”', '"')
