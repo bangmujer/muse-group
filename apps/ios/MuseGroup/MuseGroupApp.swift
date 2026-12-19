@@ -1805,11 +1805,13 @@ final class GroupStore: ObservableObject {
                     let hi = min(parts.count - len,
                                  lo + 3)
                     guard hi >= lo else { continue }
-                    for second in lo...hi
-                    where Array(norms[second..<
-                        (second + len)]) == block &&
-                        (len > 1 || second == lo ||
-                         block[0].count >= 40) {
+                    for second in lo...hi {
+                        let slice = Array(
+                            norms[second..<(second + len)])
+                        guard slice == block,
+                              len > 1 || second == lo
+                              || block[0].count >= 40
+                        else { continue }
                         let gap = second - lo
                         if best == nil || len > best!.len ||
                             (len == best!.len &&
