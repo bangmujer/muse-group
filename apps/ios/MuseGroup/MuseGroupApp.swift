@@ -575,6 +575,9 @@ final class GroupStore: ObservableObject {
         let account = actors.first { $0.id == actor.accountId }
             ?? actor
         let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback =
+            .all
         // Sesi terpisah per akun; agent berbagi sesi akunnya.
         if let uuid = UUID(uuidString: account.storeUUID) {
             config.websiteDataStore =
