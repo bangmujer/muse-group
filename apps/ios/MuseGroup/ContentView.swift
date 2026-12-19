@@ -791,6 +791,15 @@ struct AccountDetailView: View {
                                    spacing: 2) {
                                 Text("@\(account.name)")
                                     .bold()
+                                Toggle("", isOn: Binding(
+                                    get: {
+                                        account.enabled != false
+                                    },
+                                    set: {
+                                        store.setEnabled(
+                                            account, $0)
+                                    }))
+                                    .labelsHidden()
                                 Text(store.isAPIActor(account)
                                      ? "\(account.role) · " +
                                        "ketua akun · aktor " +
