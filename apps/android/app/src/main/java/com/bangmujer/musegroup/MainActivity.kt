@@ -550,7 +550,6 @@ fun MuseGroupApp() {
         if (last.isEmpty()) throw Exception("balasan tidak terpanen")
         return last
     }
-    /** Baris baru sesudah pesan terkirim, beda himpunan
     suspend fun deliver(actor: Actor, from: String, text: String,
                         hop: Int, attach: Attachment?) {
         status = "Mengantar ke ${actor.name}…"
