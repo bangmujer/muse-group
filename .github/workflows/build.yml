@@ -17,6 +17,8 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - name: Versi otomatis
+        run: sed -i '' "s/1\.0\.[0-9]*/1.0.${{ github.run_number }}/g" apps/macos/src-tauri/tauri.conf.json
       - name: Buat ikon dari logo
         run: |
           python3 -m pip install --quiet --break-system-packages pillow
@@ -39,6 +41,8 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - name: Versi otomatis
+        run: sed -i '' "s/1\.0\.[0-9]*/1.0.${{ github.run_number }}/g" apps/ios/project.yml apps/ios/MuseGroup/ContentView.swift
       - name: Buat ikon dari logo
         run: |
           python3 -m pip install --quiet --break-system-packages pillow
@@ -73,6 +77,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Versi otomatis
+        run: |
+          sed -i "s/1\.0\.[0-9]*/1.0.${{ github.run_number }}/g" apps/android/app/build.gradle.kts
+          sed -i "s/versionCode = [0-9]*/versionCode = ${{ github.run_number }}/" apps/android/app/build.gradle.kts
       - name: Buat ikon dari logo
         run: |
           python3 -m pip install --quiet --break-system-packages pillow
@@ -97,6 +105,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Versi otomatis
+        shell: bash
+        run: sed -i "s/1\.0\.[0-9]*/1.0.${{ github.run_number }}/g" apps/windows/src-tauri/tauri.conf.json
       - name: Buat ikon dari logo
         run: |
           python3 -m pip install --quiet --break-system-packages pillow
